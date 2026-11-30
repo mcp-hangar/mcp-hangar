@@ -133,6 +133,7 @@ class _StagedConfig:
 
         # Outside the resolver lock: this may wait on a database.
         stored = _stored_policies_now(self.stored_policies) if replace else None
+        stamps_now = _stamps_now(stored, self.servers) if stored is not None else {}
         resolver = get_tool_access_resolver()
         projections = get_tool_projection_registry()
         # Before the servers, so a new server's first call is held to its own
@@ -164,7 +165,7 @@ class _StagedConfig:
                     # scope both define. Under the same lock, so no call is resolved
                     # against the file's policy on that scope in between; from rows
                     # already read, so nothing waits on the store while it is held.
-                    _replay_stored_rows(stored)
+                    _replay_stored_rows(stored, stamps_now)
             projections.adopt_config_overlays(self.projections, replace=replace)
             adopt_header_exposure_policies(self.header_exposure, replace=replace)
 
@@ -390,6 +391,12 @@ def declared_in_config(mcp_server_id: str) -> bool:
     return mcp_server_id in _BUILT_FROM
 
 
+def declared_server(mcp_server_id: str) -> McpServer | None:
+    """The server the configuration in force declares under *mcp_server_id*, or None (#2331)."""
+    built = _BUILT_FROM.get(mcp_server_id)
+    return None if built is None else built[1]
+
+
 def _kept_or_built(mcp_server_id: str, built_with: dict[str, Any], built: McpServer) -> McpServer:
     """The running server, when the file would build it with the arguments it was built with; *built* otherwise.
 
@@ -516,7 +523,7 @@ def _read_stored_policies() -> list[Any] | None:
     if store is None:
         return None
     try:
-        return list(store.list_all_policies())
+        return list(store.list_stamped_policies())
     except Exception as e:  # noqa: BLE001 -- any store failure refuses the reload, before anything changed
         raise ConfigurationUnavailableError(
             "The stored tool-access policies could not be read, so the reload was refused and nothing was "
@@ -535,7 +542,7 @@ def _stored_policies_now(read_when_prepared: list[Any] | None) -> list[Any] | No
     if read_when_prepared is None:
         return None
     try:
-        return list(_tap_store().list_all_policies())
+        return list(_tap_store().list_stamped_policies())
     except Exception as e:  # noqa: BLE001 -- fault-barrier: fall back to the rows read when prepared
         logger.warning("stored_tool_access_policy_reread_failed", error=str(e), error_type=type(e).__name__)
         return read_when_prepared
@@ -552,7 +559,7 @@ class _StoredRows:
     def __init__(self, rows: list[Any]) -> None:
         self._rows = rows
 
-    def list_all_policies(self) -> list[Any]:
+    def list_stamped_policies(self) -> list[Any]:
         return self._rows
 
 
@@ -618,10 +625,20 @@ class StoredServerPolicies:
         forget_stored_server_policies([mcp_server_id])
 
 
-def _replay_stored_rows(rows: list[Any]) -> None:
+def _stamps_now(rows: list[Any], servers: dict[str, Any]) -> dict[str, str | None]:
+    """The stamp of the server *servers*, the file being put in force, declares under each stamped row's id (#2331).
+
+    Read before the resolver lock is taken, as the rows are.
+    """
+    from ..auth.policy_projection import declared_server_stamp
+
+    return {row[1]: declared_server_stamp(row[1], servers) for row in rows if row[3] is not None}
+
+
+def _replay_stored_rows(rows: list[Any], stamps_now: dict[str, str | None]) -> None:
     from ..auth.bootstrap import _replay_tap_policies
 
-    _replay_tap_policies(_StoredRows(rows))
+    _replay_tap_policies(_StoredRows(rows), stamps_now)
 
 
 _staged: ContextVar[_StagedConfig | None] = ContextVar("mcp_hangar_staged_config", default=None)
