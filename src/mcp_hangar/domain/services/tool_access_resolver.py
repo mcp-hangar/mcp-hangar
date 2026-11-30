@@ -297,6 +297,15 @@ class ToolAccessResolver:
             self._write_default_kind(table, key, policy)
             self._stored_keys[address] = covered
 
+    def declared_policy(self, scope: str, target_id: str) -> ToolAccessPolicy | None:
+        """The policy the configuration file declares for a scope/target, even under a stored one (#2331)."""
+        address = _stored_address(scope, target_id)
+        if address is None:
+            return None
+        table, key = address
+        with self._lock:
+            return self._config_declared[table].get(key)
+
     def clear_stored_policy(self, scope: str, target_id: str) -> bool:
         """Take back a stored policy, leaving what a restart would put there (#2178).
 

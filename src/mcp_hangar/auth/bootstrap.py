@@ -4,7 +4,7 @@ Initializes auth components based on configuration and wires them together.
 This is the composition root for auth infrastructure.
 """
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -331,7 +331,7 @@ class NullAuthComponents(AuthComponents):
         return False
 
 
-def _replay_tap_policies(tap_store: Any) -> None:
+def _replay_tap_policies(tap_store: Any, stamps_now: Mapping[str, str | None] | None = None) -> None:
     """Replay persisted TAP policies into the in-memory ToolAccessResolver on startup.
 
     Reads all rows from the policy store and applies them to the
@@ -352,10 +352,16 @@ def _replay_tap_policies(tap_store: Any) -> None:
     -- where those columns are NULL and the gate would still read as empty --
     carries the resolver's existing gate forward instead of erasing it.
 
+    A row of a server's scope applies only to the server it was written for
+    (#2331); see `apply_stored_policy`.
+
     Args:
         tap_store: The policy store to replay from.
+        stamps_now: The stamp of the server the file declares under each id,
+            read before a reload took the resolver lock; looked up per row
+            when None.
     """
-    from mcp_hangar.auth.policy_projection import apply_stored_policy
+    from mcp_hangar.auth.policy_projection import apply_stored_policy, declared_server_stamp
     from mcp_hangar.domain.services.tool_access_resolver import ToolAccessResolver
 
     try:
@@ -371,10 +377,16 @@ def _replay_tap_policies(tap_store: Any) -> None:
         logger.warning("tap_replay_skipped", reason="resolver_not_initialized")
         return
 
-    policies = tap_store.list_all_policies()
-    for scope, target_id, stored in policies:
+    policies = tap_store.list_stamped_policies()
+    for scope, target_id, stored, stamp in policies:
         try:
-            apply_stored_policy(resolver, scope, target_id, stored)
+            if stamp is None:
+                stamp_now = None
+            elif stamps_now is not None:
+                stamp_now = stamps_now.get(target_id)
+            else:
+                stamp_now = declared_server_stamp(target_id)
+            apply_stored_policy(resolver, scope, target_id, stored, stamp=stamp, stamp_now=stamp_now)
         except Exception as e:  # noqa: BLE001 -- fault-barrier: replay failure must not prevent startup
             logger.warning(
                 "tap_policy_replay_failed",

@@ -204,8 +204,8 @@ class TestListAllPolicies:
     def test_returns_tuples_with_decoded_lists(self):
         store, mock_conn, mock_cursor = _make_store()
         mock_cursor.fetchall.return_value = [
-            ("mcp_server", "srv-1", ["read_*"], ["delete_*"], ["refund_*"], 600, "pigeon"),
-            ("group", "grp-1", [], [], [], None, None),
+            ("mcp_server", "srv-1", ["read_*"], ["delete_*"], ["refund_*"], 600, "pigeon", "upstream:stdio:x:1"),
+            ("group", "grp-1", [], [], [], None, None, None),
         ]
         result = store.list_all_policies()
         assert result == [
@@ -222,11 +222,12 @@ class TestListAllPolicies:
             ),
             ("group", "grp-1", ToolAccessPolicy()),
         ]
+        assert [row[3] for row in store.list_stamped_policies()] == ["upstream:stdio:x:1", None]
 
     def test_decodes_json_string_columns_defensively(self):
         store, mock_conn, mock_cursor = _make_store()
         mock_cursor.fetchall.return_value = [
-            ("member", "user-1", json.dumps(["a"]), json.dumps(["b"]), json.dumps(["c"]), None, None),
+            ("member", "user-1", json.dumps(["a"]), json.dumps(["b"]), json.dumps(["c"]), None, None, None),
         ]
         result = store.list_all_policies()
         assert result == [
