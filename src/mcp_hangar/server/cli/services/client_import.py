@@ -28,7 +28,7 @@ import yaml
 from ...config import _interpolate_env_vars
 from .client_servers import ClientServers, EntryProblem, RemoteServer, StdioServer
 from .config_file import write_private
-from .pinning import Observation, _observe_one, merge_pins
+from .pinning import Flagged, Observation, _observe_one, merge_pins, observed_definitions, screen_first_pins
 from .smoke_test import DEFAULT_TIMEOUT_SECONDS, MIN_PER_SERVER_TIMEOUT_SECONDS
 
 
@@ -60,6 +60,8 @@ class ImportReport:
     problems: list[EntryProblem] = field(default_factory=list)
     #: Where the previous config was kept, or None when there was none to keep.
     backup: Path | None = None
+    #: Tools whose description the screen flagged as they were pinned (#1803).
+    flagged: Flagged = field(default_factory=dict)
 
 
 def hangar_entry(server: StdioServer | RemoteServer) -> dict[str, Any]:
@@ -127,6 +129,7 @@ def import_client_servers(
             report.not_imported.append(NotImported(name, key, f"did not start: {observation.error}"))
 
     if report.imported:
+        report.flagged = screen_first_pins({**existing, "mcp_servers": servers}, observed_definitions(observations))
         merged = merge_pins({**existing, "mcp_servers": servers}, observations)
         if ((merged.get("tool_access") or {}).get("mode")) == "front_door":
             # Served as the client served it: every tool it was seen to have (#1372).

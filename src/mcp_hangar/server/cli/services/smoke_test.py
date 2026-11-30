@@ -51,6 +51,8 @@ class McpServerTestResult:
     #: started and ready anyway, and this is the moment `init` can write pins
     #: without starting everything a second time.
     digests: dict[str, str] = field(default_factory=dict)
+    #: `{tool: definition}` beside the digests, for the description screen at first pin (#1803).
+    definitions: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass
@@ -139,9 +141,10 @@ def _test_single_mcp_server(
                 # Read the tools before stopping: this is the only moment in
                 # `init` where every server is up, and a pin taken later would
                 # mean starting the fleet twice.
-                from .pinning import digest_tools
+                from .pinning import digest_tools, tool_definitions
 
                 digests = digest_tools(mcp_server)
+                definitions = tool_definitions(mcp_server)
 
                 # Stop mcp_server after successful test
                 try:
@@ -155,6 +158,7 @@ def _test_single_mcp_server(
                     state="ready",
                     duration_ms=duration_ms,
                     digests=digests,
+                    definitions=definitions,
                 )
             time.sleep(0.1)
 
