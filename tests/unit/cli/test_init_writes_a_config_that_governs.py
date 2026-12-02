@@ -119,3 +119,19 @@ class TestTheSummaryReportsWhatRan:
         out = capsys.readouterr().out
         assert "All passed" in out
         assert "7 tool(s) pinned" in out
+
+    def test_the_summary_asks_what_hangar_is_used_for_on_one_line(self, capsys):
+        from mcp_hangar.server.cli.commands.init import _show_completion_summary
+
+        _show_completion_summary(
+            mcp_servers=["filesystem"],
+            hangar_config_path=Path("/tmp/config.yaml"),
+            client_paths=[],
+            backup_path=None,
+            smoke_test_status="passed",
+            pinned_tools=1,
+        )
+
+        lines = capsys.readouterr().out.splitlines()
+        asks = [line for line in lines if "Running Hangar?" in line]
+        assert asks == ["Running Hangar? Tell us what for: https://mcp-hangar.io/running"]

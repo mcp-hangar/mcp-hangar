@@ -316,6 +316,10 @@ def _show_completion_summary(
         console.print("  2. Run [bold]mcp-hangar pin --check[/bold] any time to see whether a tool changed")
         console.print("  3. Run [bold]mcp-hangar add <server>[/bold] to add more servers later")
     console.print("\n[dim]Need help? Visit https://mcp-hangar.io/docs[/dim]")
+    # One optional line, no network call: the site redirects /running to the
+    # pinned "Are you running Hangar?" discussion (website#335), so the target
+    # can move without a release. soft_wrap keeps the URL whole on narrow terminals.
+    console.print("[dim]Running Hangar? Tell us what for: https://mcp-hangar.io/running[/dim]", soft_wrap=True)
 
 
 def _read_existing_servers(clients: list[McpClient]) -> list[ClientServers]:
