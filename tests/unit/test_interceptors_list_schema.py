@@ -3,7 +3,7 @@
 Validates our response against a JSON Schema derived from the SEP-1763
 Interceptor interface definition at:
 
-    modelcontextprotocol/experimental-ext-interceptors @ faf1583
+    modelcontextprotocol/experimental-ext-interceptors @ b488d14
 
 Re-pinned 5bd7ab4 -> 99bc7c9 for issue #401 (6 commits ahead). The notable
 drift then was upstream #25 ("Align capability key to SEP-2133 extensions
@@ -71,6 +71,20 @@ moves to record what was reviewed, not because anything drifted:
   ``ChainExecutionParams`` context gains optional ``claims``, ``spanId`` and
   ``sessionId``, which Hangar, serving ``interceptors/list``, does not send.
   The ``Interceptor`` interface this schema mirrors is unchanged.
+
+Re-pinned faf1583 -> b488d14 for issue #2208, after reviewing the four
+intervening commits. **The schema below is unchanged, deliberately** -- the pin
+moves to record what was reviewed, not because anything drifted:
+
+* ``07c89a2`` removes the invoker-local "chain" concept from ``docs/sep.md``
+  (dropping the ``InterceptorChain``, ``ChainEntry``, ``ChainExecutionParams``,
+  and ``ChainExecutionResult`` pseudo-interfaces and renaming the section to
+  "Executing Multiple Interceptors") while keeping the execution mechanics and
+  ``InterceptorOverrides``. It makes no wire changes: the ``Interceptor``
+  interface, ``interceptors/list`` shape, and ``interceptor/invoke`` contract
+  are untouched.
+* ``2378688`` and ``d7f84d8`` touch ``typescript/sdk/package.json`` only.
+* ``b488d14`` touches C# SDK sources, tests, and samples only.
 
 The upstream repo does not publish a machine-readable JSON Schema, so we
 maintain a local schema that mirrors the spec. When bumping the pinned
