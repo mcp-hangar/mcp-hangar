@@ -241,6 +241,12 @@ Reach for it when you mean to restrict something. Full semantics in the
 - [Kubernetes operator](https://github.com/mcp-hangar/mcp-hangar-operator) &middot; [Helm charts](https://github.com/mcp-hangar/helm-charts) &middot; [All docs](https://mcp-hangar.io/docs)
 - [Release compatibility matrix](https://github.com/mcp-hangar/docs/blob/main/operations/RELEASE_COMPATIBILITY.md) &middot; which core, operator, and chart versions are released and tested together
 
+## Running Hangar?
+
+[Tell us what for](https://mcp-hangar.io/running): the use case, the scale,
+and what is missing. It is the only way we learn that someone outside the
+project runs it.
+
 ## MCP Registry
 
 Published in the [Official MCP Registry](https://registry.modelcontextprotocol.io)
