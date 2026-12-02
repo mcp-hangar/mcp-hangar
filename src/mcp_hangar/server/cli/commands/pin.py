@@ -16,6 +16,13 @@ members are asked instead, and `--check` holds the group's own pins against
 every member that serves the pinned tool, as the gateway does. `--write` writes
 no pins into a group, nor into a member defined inline in one.
 
+Description screen (#1803): a pin vouches for the definition it was taken
+from, so a description poisoned from the start would become the baseline. Each
+tool that has no pin yet is screened before it is pinned, and the ones whose
+description reads like an instruction to the agent are printed as `flagged`
+with each cue and the text that matched (`"flagged"` under `--json`). The
+screen does not change the exit code.
+
 Exit codes: 0 agreement (or a successful write), 1 drift, 2 the question could
 not be answered -- no such config, unreadable YAML, unknown `--server`, or a
 server that never came up.
@@ -48,13 +55,18 @@ from typing import Annotated
 import typer
 import yaml
 from rich.console import Console
+from rich.markup import escape
 
 from ..config_path import DEFAULT_RULE_HELP, resolve_config_path
 from ..services.pinning import (
+    Flagged,
     Observation,
+    describe_cues,
     find_drift,
     merge_pins,
     observe_digests,
+    observed_definitions,
+    screen_first_pins,
     write_config_with_pins,
 )
 
@@ -136,10 +148,12 @@ def pin_command(
     if check:
         _report_check(document, observations, failed, as_json, quiet)
         return
+    # Before the write: what is screened is what has no pin yet in the file as it was (#1803).
+    flagged = screen_first_pins(document, observed_definitions(observations))
     if write:
-        _report_write(path, document, observations, failed, as_json, quiet)
+        _report_write(path, document, observations, failed, flagged, as_json, quiet)
         return
-    _report_digests(observations, failed, as_json)
+    _report_digests(observations, failed, flagged, as_json)
 
 
 def _configure_logging(path: Path, log_level: str, quiet: bool) -> None:
@@ -155,7 +169,24 @@ def _configure_logging(path: Path, log_level: str, quiet: bool) -> None:
     setup_logging(level=level, json_format=settings.json_format, log_file=settings.log_file)
 
 
-def _report_digests(observations: list[Observation], failed: list[Observation], as_json: bool) -> None:
+def _flagged_json(flagged: Flagged) -> dict[str, dict[str, list[dict[str, str]]]]:
+    return {
+        server: {tool: [{"cue": c.cue, "evidence": c.evidence} for c in cues] for tool, cues in tools.items()}
+        for server, tools in flagged.items()
+    }
+
+
+def _print_flagged(flagged: Flagged) -> None:
+    """Name each tool whose description the screen flagged (#1803). Never trimmed by --quiet: it is the answer."""
+    for server, tools in sorted(flagged.items()):
+        for tool, cues in tools.items():
+            line = f"{server}.{tool} at first pin -- {describe_cues(cues)}"
+            console.print(f"[yellow]flagged[/yellow] {escape(line)}")
+
+
+def _report_digests(
+    observations: list[Observation], failed: list[Observation], flagged: Flagged, as_json: bool
+) -> None:
     digests = {o.mcp_server_id: o.digests for o in observations if o.ok}
 
     if as_json:
@@ -163,6 +194,7 @@ def _report_digests(observations: list[Observation], failed: list[Observation], 
             json.dumps(
                 {
                     "digests": digests,
+                    "flagged": _flagged_json(flagged),
                     "unreachable": {o.mcp_server_id: o.error for o in failed},
                 }
             )
@@ -170,6 +202,7 @@ def _report_digests(observations: list[Observation], failed: list[Observation], 
     else:
         if digests:
             console.print(yaml.safe_dump(digests, default_flow_style=False, sort_keys=True).rstrip())
+        _print_flagged(flagged)
         for observation in failed:
             console.print(f"[red]{observation.mcp_server_id}: {observation.error}[/red]")
 
@@ -182,6 +215,7 @@ def _report_write(
     document: dict,
     observations: list[Observation],
     failed: list[Observation],
+    flagged: Flagged,
     as_json: bool,
     quiet: bool,
 ) -> None:
@@ -190,12 +224,14 @@ def _report_write(
     # Only what `merge_pins` wrote: a member defined inline in a group was asked, not pinned.
     declared = document.get("mcp_servers") or {}
     written = {o.mcp_server_id: len(o.digests) for o in observations if o.ok and o.mcp_server_id in declared}
+    flagged = {server: tools for server, tools in flagged.items() if server in written}
 
     if as_json:
         console.print_json(
             json.dumps(
                 {
                     "written": written,
+                    "flagged": _flagged_json(flagged),
                     "backup": str(backup),
                     "unreachable": {o.mcp_server_id: o.error for o in failed},
                 }
@@ -205,6 +241,7 @@ def _report_write(
         if not quiet:
             for server_id, count in sorted(written.items()):
                 console.print(f"[green]pinned[/green] {server_id}: {count} tool(s)")
+        _print_flagged(flagged)
         for observation in failed:
             console.print(f"[red]{observation.mcp_server_id}: {observation.error} -- pins left as they were[/red]")
         if not quiet:

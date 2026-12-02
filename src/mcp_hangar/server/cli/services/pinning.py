@@ -22,6 +22,7 @@ from typing import Any
 import yaml
 
 from ....domain.model.mcp_server import McpServer
+from ....domain.services.description_screen import DescriptionCue, screen_tool
 from ....domain.services.digest_computation import compute_tool_digest
 from ....domain.value_objects import McpServerState
 from ....logging_config import get_logger
@@ -40,6 +41,8 @@ class Observation:
     error: str | None = None
     #: The upstream these were read from (`McpServer.upstream_identity`), for the pins to bind to (#1802).
     upstream: str | None = None
+    #: `{tool: definition}` as served, for the description screen at first pin (#1803).
+    definitions: dict[str, dict[str, Any]] = field(default_factory=dict)
 
     @property
     def ok(self) -> bool:
@@ -81,6 +84,59 @@ def digest_tools(mcp_server: McpServer) -> dict[str, str]:
     and a pin written by `mcp-hangar pin` cannot come from two canonicalizations.
     """
     return {schema.name: compute_tool_digest(schema.to_dict()).sha256 for schema in mcp_server.get_tool_schemas()}
+
+
+def tool_definitions(mcp_server: McpServer) -> dict[str, dict[str, Any]]:
+    """Every tool a started server is serving, as `{tool: definition}`, for `screen_first_pins`."""
+    return {schema.name: schema.to_dict() for schema in mcp_server.get_tool_schemas()}
+
+
+#: `{server: {tool: cues}}`, only for tools with at least one cue.
+Flagged = dict[str, dict[str, tuple[DescriptionCue, ...]]]
+
+
+def screen_first_pins(config: dict[str, Any], definitions: dict[str, dict[str, dict[str, Any]]]) -> Flagged:
+    """Screen the description of every tool about to be pinned for the first time (#1803).
+
+    A pin vouches for the definition it was taken from, so a description that is
+    poisoned on day one would be pinned as the baseline and never drift. A tool
+    that already has a pin -- on its server, or on a group the server is a member
+    of -- is not screened again: that pin was a decision, and a change from it
+    is drift, which the pin itself catches.
+
+    *definitions* is `{server: {tool: definition}}` for the servers that
+    answered. A tool name another server serves or pins counts as a reference
+    to another tool; one the same server serves does not.
+    """
+    pins = configured_pins(config)
+    groups = group_members(config)
+    known = {server: set(tools) | set(pins.get(server, {})) for server, tools in definitions.items()}
+    for server, pinned_tools in pins.items():
+        known.setdefault(server, set()).update(pinned_tools)
+    flagged: Flagged = {}
+    for server, tools in definitions.items():
+        pinned = set(pins.get(server, {}))
+        for group_id, members in groups.items():
+            if server in members:
+                pinned |= set(pins.get(group_id, {}))
+        others: set[str] = set().union(*(names for other, names in known.items() if other != server)) - set(tools)
+        for tool, definition in sorted(tools.items()):
+            if tool in pinned:
+                continue
+            cues = screen_tool(definition, others)
+            if cues:
+                flagged.setdefault(server, {})[tool] = cues
+    return flagged
+
+
+def observed_definitions(observations: list[Observation]) -> dict[str, dict[str, dict[str, Any]]]:
+    """The definitions of the observations that answered, in the shape `screen_first_pins` reads."""
+    return {o.mcp_server_id: o.definitions for o in observations if o.ok}
+
+
+def describe_cues(cues: tuple[DescriptionCue, ...]) -> str:
+    """One line naming each cue and the text it matched, for a terminal."""
+    return "; ".join(f'{cue.cue}: "{cue.evidence}"' for cue in cues)
 
 
 def observe_digests(
@@ -163,7 +219,12 @@ def _observe_one(mcp_server_id: str, spec: dict[str, Any], timeout_s: float) -> 
                 error=f"did not reach READY within {timeout_s:.0f}s (state: {mcp_server.state.value})",
             )
 
-        return Observation(mcp_server_id, digests=digest_tools(mcp_server), upstream=mcp_server.upstream_identity())
+        return Observation(
+            mcp_server_id,
+            digests=digest_tools(mcp_server),
+            upstream=mcp_server.upstream_identity(),
+            definitions=tool_definitions(mcp_server),
+        )
     except Exception as exc:  # noqa: BLE001 -- one unreachable server must not hide the others
         return Observation(mcp_server_id, error=str(exc))
     finally:
