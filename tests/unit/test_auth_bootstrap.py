@@ -281,11 +281,12 @@ class TestReplayTapPolicies:
         from mcp_hangar.auth.bootstrap import _replay_tap_policies
 
         mock_tap_store = MagicMock()
-        mock_tap_store.list_all_policies.return_value = [
-            ("provider", "my-provider", ToolAccessPolicy(allow_list=("tool_a", "tool_b"), deny_list=("tool_c",))),
+        mock_tap_store.list_stamped_policies.return_value = [
+            ("provider", "my-provider", ToolAccessPolicy(allow_list=("tool_a", "tool_b"), deny_list=("tool_c",)), None),
         ]
 
         mock_resolver = MagicMock()
+        mock_resolver.declared_policy.return_value = None
         with patch(
             "mcp_hangar.domain.services.tool_access_resolver.get_tool_access_resolver",
             return_value=mock_resolver,
@@ -297,11 +298,12 @@ class TestReplayTapPolicies:
         from mcp_hangar.auth.bootstrap import _replay_tap_policies
 
         mock_tap_store = MagicMock()
-        mock_tap_store.list_all_policies.return_value = [
-            ("group", "my-group", ToolAccessPolicy(allow_list=("tool_x",))),
+        mock_tap_store.list_stamped_policies.return_value = [
+            ("group", "my-group", ToolAccessPolicy(allow_list=("tool_x",)), None),
         ]
 
         mock_resolver = MagicMock()
+        mock_resolver.declared_policy.return_value = None
         with patch(
             "mcp_hangar.domain.services.tool_access_resolver.get_tool_access_resolver",
             return_value=mock_resolver,
@@ -313,11 +315,12 @@ class TestReplayTapPolicies:
         from mcp_hangar.auth.bootstrap import _replay_tap_policies
 
         mock_tap_store = MagicMock()
-        mock_tap_store.list_all_policies.return_value = [
-            ("member", "group1:member1", ToolAccessPolicy(allow_list=("tool_y",))),
+        mock_tap_store.list_stamped_policies.return_value = [
+            ("member", "group1:member1", ToolAccessPolicy(allow_list=("tool_y",)), None),
         ]
 
         mock_resolver = MagicMock()
+        mock_resolver.declared_policy.return_value = None
         with patch(
             "mcp_hangar.domain.services.tool_access_resolver.get_tool_access_resolver",
             return_value=mock_resolver,
@@ -329,11 +332,12 @@ class TestReplayTapPolicies:
         from mcp_hangar.auth.bootstrap import _replay_tap_policies
 
         mock_tap_store = MagicMock()
-        mock_tap_store.list_all_policies.return_value = [
-            ("member", "standalone", ToolAccessPolicy(allow_list=("tool_z",))),
+        mock_tap_store.list_stamped_policies.return_value = [
+            ("member", "standalone", ToolAccessPolicy(allow_list=("tool_z",)), None),
         ]
 
         mock_resolver = MagicMock()
+        mock_resolver.declared_policy.return_value = None
         with patch(
             "mcp_hangar.domain.services.tool_access_resolver.get_tool_access_resolver",
             return_value=mock_resolver,
@@ -345,12 +349,13 @@ class TestReplayTapPolicies:
         from mcp_hangar.auth.bootstrap import _replay_tap_policies
 
         mock_tap_store = MagicMock()
-        mock_tap_store.list_all_policies.return_value = [
-            ("provider", "p1", ToolAccessPolicy(allow_list=("tool_a",))),
-            ("provider", "p2", ToolAccessPolicy(allow_list=("tool_b",))),
+        mock_tap_store.list_stamped_policies.return_value = [
+            ("provider", "p1", ToolAccessPolicy(allow_list=("tool_a",)), None),
+            ("provider", "p2", ToolAccessPolicy(allow_list=("tool_b",)), None),
         ]
 
         mock_resolver = MagicMock()
+        mock_resolver.declared_policy.return_value = None
         mock_resolver.set_stored_policy.side_effect = [RuntimeError("fail"), None]
 
         with patch(
@@ -371,15 +376,16 @@ class TestReplayTapPolicies:
             return_value=None,
         ):
             _replay_tap_policies(mock_tap_store)
-            mock_tap_store.list_all_policies.assert_not_called()
+            mock_tap_store.list_stamped_policies.assert_not_called()
 
     def test_import_error_fallback(self):
         from mcp_hangar.auth.bootstrap import _replay_tap_policies
 
         mock_tap_store = MagicMock()
-        mock_tap_store.list_all_policies.return_value = []
+        mock_tap_store.list_stamped_policies.return_value = []
 
         mock_resolver = MagicMock()
+        mock_resolver.declared_policy.return_value = None
         # Simulate get_tool_access_resolver raising ImportError at import time
         # by patching the module attribute to raise when called
         with patch(

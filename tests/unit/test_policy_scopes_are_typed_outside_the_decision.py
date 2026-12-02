@@ -57,6 +57,7 @@ REGISTRATION_API = frozenset(
         "adopt_config_policies",
         "clear_all",
         "clear_stored_policy",
+        "declared_policy",  # the file's registered policy, which a stored row may only narrow (#2331)
         "get_configured_policy",
         "get_policy_summary",
         "invalidate_cache",

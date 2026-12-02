@@ -38,6 +38,7 @@ CREATE TABLE IF NOT EXISTS {table} (
     approval_list JSONB NOT NULL DEFAULT '[]',
     approval_timeout_seconds INTEGER,
     approval_channel VARCHAR(64),
+    server_stamp TEXT,
     updated_at  TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
     PRIMARY KEY (scope, target_id)
 );
@@ -52,6 +53,7 @@ TOOL_ACCESS_POLICIES_MIGRATION = """
 ALTER TABLE {table} ADD COLUMN IF NOT EXISTS approval_list JSONB NOT NULL DEFAULT '[]';
 ALTER TABLE {table} ADD COLUMN IF NOT EXISTS approval_timeout_seconds INTEGER;
 ALTER TABLE {table} ADD COLUMN IF NOT EXISTS approval_channel VARCHAR(64);
+ALTER TABLE {table} ADD COLUMN IF NOT EXISTS server_stamp TEXT;
 """
 
 
@@ -139,7 +141,9 @@ class PostgresToolAccessPolicyStore(IToolAccessPolicyStore):
                 raise
         logger.info("postgres_tap_store_initialized", table=self._table)
 
-    def set_policy(self, scope: str, target_id: str, policy: ToolAccessPolicy) -> None:
+    def set_policy(
+        self, scope: str, target_id: str, policy: ToolAccessPolicy, *, server_stamp: str | None = None
+    ) -> None:
         """Persist a tool access policy (upsert).
 
         Args:
@@ -147,6 +151,7 @@ class PostgresToolAccessPolicyStore(IToolAccessPolicyStore):
             target_id: Provider/group/member identifier.
             policy: The policy to persist, in full -- including the approval
                 gate, which the store used to have no column for (#915).
+            server_stamp: The server the row was written for (#2331), or None.
         """
         with self._connections.get_connection() as conn:
             try:
@@ -155,15 +160,16 @@ class PostgresToolAccessPolicyStore(IToolAccessPolicyStore):
                         f"""
                         INSERT INTO {self._table} (
                             scope, target_id, allow_list, deny_list,
-                            approval_list, approval_timeout_seconds, approval_channel, updated_at
+                            approval_list, approval_timeout_seconds, approval_channel, server_stamp, updated_at
                         )
-                        VALUES (%s, %s, %s, %s, %s, %s, %s, NOW())
+                        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, NOW())
                         ON CONFLICT (scope, target_id) DO UPDATE SET
                             allow_list = EXCLUDED.allow_list,
                             deny_list = EXCLUDED.deny_list,
                             approval_list = EXCLUDED.approval_list,
                             approval_timeout_seconds = EXCLUDED.approval_timeout_seconds,
                             approval_channel = EXCLUDED.approval_channel,
+                            server_stamp = EXCLUDED.server_stamp,
                             updated_at = NOW()
                         """,
                         (
@@ -174,6 +180,7 @@ class PostgresToolAccessPolicyStore(IToolAccessPolicyStore):
                             json.dumps(list(policy.approval_list)),
                             policy.approval_timeout_seconds,
                             policy.approval_channel,
+                            server_stamp,
                         ),
                     )
                 conn.commit()
@@ -229,12 +236,27 @@ class PostgresToolAccessPolicyStore(IToolAccessPolicyStore):
                 raise
         logger.info("tap_policy_cleared", scope=scope, target_id=target_id)
 
+    def get_server_stamp(self, scope: str, target_id: str) -> str | None:
+        """The server a stored row was written for, or None (#2331)."""
+        with self._connections.get_connection() as conn, conn.cursor() as cur:
+            cur.execute(
+                f"SELECT server_stamp FROM {self._table} WHERE scope = %s AND target_id = %s", (scope, target_id)
+            )
+            row = cur.fetchone()
+            return None if row is None else cast(str | None, row[0])
+
     def list_all_policies(self) -> list[tuple[str, str, ToolAccessPolicy]]:
         """Return all stored policies for startup replay.
 
         Returns:
             List of (scope, target_id, policy) tuples.
         """
+        return [(scope, target_id, policy) for scope, target_id, policy, _ in self.list_stamped_policies()]
+
+    def list_stamped_policies(self) -> list[tuple[str, str, ToolAccessPolicy, str | None]]:
+        """Every stored policy with the server its row was written for (#2331)."""
         with self._connections.get_connection() as conn, conn.cursor() as cur:
-            cur.execute(f"SELECT scope, target_id, {_POLICY_COLUMNS} FROM {self._table}")
-            return [(scope, target_id, _policy_from_row(rest)) for scope, target_id, *rest in cur.fetchall()]
+            cur.execute(f"SELECT scope, target_id, {_POLICY_COLUMNS}, server_stamp FROM {self._table}")
+            return [
+                (scope, target_id, _policy_from_row(rest[:-1]), rest[-1]) for scope, target_id, *rest in cur.fetchall()
+            ]

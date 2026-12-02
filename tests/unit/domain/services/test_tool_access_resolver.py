@@ -547,3 +547,26 @@ class TestRemovingAGroupOrMemberRetiresEveryKind:
             "group:grp:member:m2[prompt]",
             "group:other[prompt]",
         ]
+
+
+class TestTheDeclaredPolicy:
+    """What the file declares for a scope, read beneath a stored policy (#2331)."""
+
+    def test_it_is_the_files_policy_under_a_stored_one(self) -> None:
+        resolver = ToolAccessResolver()
+        staged = ToolAccessResolver()
+        declared = ToolAccessPolicy(deny_list=("internal_*",), approval_list=("refund_*",))
+        staged.set_mcp_server_policy("srv", declared)
+        resolver.adopt_config_policies(staged, replace=True)
+        resolver.set_stored_policy("provider", "srv", ToolAccessPolicy(allow_list=("*",)))
+
+        assert resolver.declared_policy("provider", "srv") == declared
+        assert resolver.declared_policy("mcp_server", "srv") == declared
+
+    def test_a_scope_the_file_does_not_declare_has_none(self) -> None:
+        resolver = ToolAccessResolver()
+        resolver.set_stored_policy("provider", "srv", ToolAccessPolicy(deny_list=("x",)))
+
+        assert resolver.declared_policy("provider", "srv") is None
+        assert resolver.declared_policy("group", "g") is None
+        assert resolver.declared_policy("not-a-scope", "srv") is None
