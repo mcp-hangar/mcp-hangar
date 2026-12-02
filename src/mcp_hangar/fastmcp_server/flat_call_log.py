@@ -74,6 +74,8 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any
 
+from mcp_types import InputRequiredResult
+
 from mcp_hangar._sdk_compat import METHOD_NOT_FOUND, CallToolResult, McpError
 
 from ..application.read_models.tool_projection import get_tool_projection_registry
@@ -128,6 +130,8 @@ DENIAL_CODES = SESSION_REFUSALS | frozenset(
         "TenantQuotaExceeded",
         # The upstream's TLS key is not in its key list (ADR-030 §5).
         "UpstreamPeerKeyMismatchError",
+        # Answers no L7 rule reads yet, bound for a server a policy governs (#2313).
+        "input_responses_uninspected",
     }
 )
 
@@ -264,8 +268,9 @@ def as_client_result(call_tool: Callable[..., Awaitable[Any]]) -> Callable[..., 
     @functools.wraps(call_tool)
     async def answered(name: str, arguments: dict[str, Any], mcp_ctx: Any = None) -> Any:
         out = await call_tool(name, arguments, mcp_ctx)
-        # Built already: a refusal's result, or a governed task's (#1394).
-        if isinstance(out, (CallToolResult, CreateTaskResult)):
+        # Built already: a refusal's result, a governed task's (#1394), or an
+        # upstream's InputRequiredResult relayed to a caller that can retry it (#2313).
+        if isinstance(out, (CallToolResult, CreateTaskResult, InputRequiredResult)):
             return out
         try:
             return CallToolResult.model_validate(out) if out else CallToolResult(content=[])

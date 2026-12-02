@@ -8,10 +8,10 @@ and the front door answered a tool result, ``isError: true``, on HTTP 200, so
 the caller could not tell a missing capability from a broken upstream.
 
 The caller is shown the upstream's ``-32021`` only when every capability it
-names is one the caller did not declare. Hangar does not forward the caller's
-declaration (it never declares sampling upstream), so an upstream says
-``-32021`` to a caller that did declare sampling too, and that caller keeps the
-tool error. So do a legacy caller, an upstream naming Hangar's own namespace,
+names is one the caller did not declare. An upstream may say ``-32021`` to a
+caller that did declare sampling (this one is spoken to in the handshake era,
+where Hangar forwards no declaration; #2313 forwards it only to a stateless
+upstream), and that caller keeps the tool error. So do a legacy caller, an upstream naming Hangar's own namespace,
 and a ``-32021`` without ``requiredCapabilities``. Only ``requiredCapabilities``
 rides in the relayed ``data``.
 
@@ -96,7 +96,7 @@ def test_only_required_capabilities_ride_in_the_relayed_data() -> None:
 
 
 def test_a_caller_that_declared_the_capability_keeps_the_tool_error() -> None:
-    """Hangar never declares sampling upstream; telling this caller to declare it would be false."""
+    """Telling a caller that declared sampling to declare it would be false."""
     with front_door((TOOL,), upstream_class=_MissingCapabilityUpstream) as door:
         text = _tool_error(door.call(TENANT_A, TOOL, capabilities={"sampling": {}}))
 

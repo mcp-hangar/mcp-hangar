@@ -8,11 +8,12 @@ the caller the front door is that server, so an upstream's ``-32021`` is relayed
 only when it is a true statement about the caller. That means every capability
 it names is one the caller left out of its declaration.
 
-That is not given. Hangar does not forward the caller's declaration upstream:
-it declares sampling, elicitation and roots to no upstream, and the Tasks
-extension only for a caller that declared it
-(:func:`~mcp_hangar.protocol.forwardable_client_capabilities`). An upstream that
-needs sampling says ``-32021`` even to a caller that declared it. Telling that
+That is not given. Hangar does not forward the caller's whole declaration
+upstream: it declares the Tasks extension only for a caller that declared it
+(:func:`~mcp_hangar.protocol.forwardable_client_capabilities`), and sampling,
+elicitation and roots only as the caller's own on the front door's flat call
+for a 2026-07-28 caller (#2313), to no upstream otherwise. An upstream may
+still say ``-32021`` about a capability the caller declared. Telling that
 caller to declare something it already declared would be false, so it gets the
 tool error it got before.
 

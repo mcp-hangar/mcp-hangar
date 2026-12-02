@@ -1,0 +1,269 @@
+"""An upstream's ``InputRequiredResult`` reaches a 2026-07-28 front-door caller, and its retry goes back (#2313).
+
+Over the real streamable-HTTP transport (``_front_door_harness``), so the SDK's
+``RequestStateBoundary`` that ``serve --http`` installs is in the path: a test
+that drove the handler with a stand-in context would skip it, and with it every
+check below that a forged or replayed ``requestState`` is refused.
+
+The upstream speaks 2026-07-28 statelessly and answers ``ask`` the SEP-2322
+way: without ``requestState`` it asks for input, and with its own state and an
+answer it completes. Before #2313 the front door turned the first answer into
+an ``isError`` tool result ("cannot return as a tool result") and dropped the
+caller's ``inputResponses`` and ``requestState`` on a retry.
+
+What the caller holds is the upstream's state sealed by the gateway, bound to
+the tool, its arguments and the caller. The upstream gets its own state back,
+byte for byte, and only from the caller it issued it to.
+
+Naming: neutral placeholders only (ask, other, tenant:a, tenant:b).
+"""
+
+from __future__ import annotations
+
+import io
+import json
+from typing import Any, ClassVar
+
+from mcp_types.methods import serialize_server_result
+
+from tests.integration._front_door_harness import LEGACY, MODERN, TENANT_A, TENANT_B, Upstream, front_door, jsonrpc
+
+TOOL = "ask"
+OTHER = "other"
+PROMPT = "brief"
+#: SEP-2243 routing: a modern prompts/get names its prompt in a header too.
+NAMED = {"Mcp-Name": PROMPT}
+STATE = "upstream-state:round-1"
+QUESTION = {
+    "method": "elicitation/create",
+    "params": {
+        "message": "Which item?",
+        "requestedSchema": {"type": "object", "properties": {"item": {"type": "string"}}, "required": ["item"]},
+    },
+}
+ANSWER = {"action": "accept", "content": {"item": "first"}}
+REFUSED = "Invalid or expired requestState"
+
+
+class _AskingUpstream(Upstream):
+    """A stateless upstream whose tools ask for input once, then complete with what they were told."""
+
+    received: ClassVar[list[dict[str, Any]]] = []
+
+    def do_POST(self) -> None:  # noqa: N802 -- http.server's handler name
+        raw = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        request = json.loads(raw)
+        method = request.get("method")
+        if method == "server/discover":
+            self._answer(request, {"supportedVersions": [MODERN], "capabilities": {"tools": {}, "prompts": {}}})
+            return
+        if method == "prompts/list":
+            self._answer(request, {"prompts": [{"name": PROMPT, "description": "asks first"}]})
+            return
+        if method not in ("tools/call", "prompts/get"):
+            self.rfile = io.BytesIO(raw)  # the base reads the same body and answers the rest
+            super().do_POST()
+            return
+        params = request.get("params") or {}
+        self.received.append(params)
+        self.called.append(params.get("name"))
+        if params.get("requestState") is None:
+            self._answer(
+                request, {"resultType": "input_required", "inputRequests": {"q": QUESTION}, "requestState": STATE}
+            )
+            return
+        text = json.dumps({"state": params["requestState"], "answers": params.get("inputResponses")}, sort_keys=True)
+        if method == "prompts/get":
+            self._answer(request, {"messages": [{"role": "user", "content": {"type": "text", "text": text}}]})
+            return
+        self._answer(request, {"content": [{"type": "text", "text": text}]})
+
+    def _answer(self, request: dict[str, Any], result: dict[str, Any]) -> None:
+        self._send(200, json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": result}).encode())
+
+
+def _door() -> Any:
+    return front_door((TOOL, OTHER), upstream_class=type("_Asking", (_AskingUpstream,), {"received": []}))
+
+
+def _retry(door: Any, tenant: str, state: Any, *, tool: str = TOOL, arguments: dict[str, Any] | None = None) -> Any:
+    params = {"name": tool, "arguments": arguments or {}, "inputResponses": {"q": ANSWER}, "requestState": state}
+    return door.post(tenant, "tools/call", params)
+
+
+def _input_required(door: Any, tenant: str = TENANT_A, **kwargs: Any) -> dict[str, Any]:
+    payload = jsonrpc(door.call(tenant, TOOL, **kwargs))
+    assert "result" in payload, payload
+    return dict(payload["result"])
+
+
+def test_a_modern_caller_gets_the_input_required_result_with_the_upstreams_requests() -> None:
+    with _door() as door:
+        result = _input_required(door)
+
+        assert result["resultType"] == "input_required"
+        # As the SDK serves any InputRequiredResult on 2026-07-28 (it states the elicitation's `mode`).
+        served = serialize_server_result(
+            "tools/call", MODERN, {"resultType": "input_required", "inputRequests": {"q": QUESTION}}
+        )
+        assert result["inputRequests"] == served["inputRequests"]
+        assert "isError" not in result
+        # Sealed by the gateway: the caller never holds the upstream's own bytes.
+        assert isinstance(result["requestState"], str)
+        assert STATE not in result["requestState"]
+
+
+def test_the_retry_reaches_the_upstream_with_its_state_and_the_callers_answers_untouched() -> None:
+    with _door() as door:
+        sealed = _input_required(door)["requestState"]
+        payload = jsonrpc(_retry(door, TENANT_A, sealed))
+
+        assert "error" not in payload, payload
+        assert not payload["result"].get("isError"), payload
+        retried = door.upstream.received[-1]
+        assert retried["requestState"] == STATE
+        assert retried["inputResponses"] == {"q": ANSWER}
+        assert json.loads(payload["result"]["content"][0]["text"]) == {"answers": {"q": ANSWER}, "state": STATE}
+
+
+def test_the_callers_input_capabilities_reach_the_upstream() -> None:
+    declared = {"elicitation": {}, "sampling": {}, "roots": {}}
+    with _door() as door:
+        _input_required(door, capabilities={**declared, "experimental": {"x": {}}})
+
+        forwarded = door.upstream.received[-1]["_meta"]["io.modelcontextprotocol/clientCapabilities"]
+        assert forwarded == declared
+
+
+def test_a_tampered_state_is_refused_and_never_reaches_the_upstream() -> None:
+    with _door() as door:
+        sealed = _input_required(door)["requestState"]
+        before = len(door.upstream.received)
+        payload = jsonrpc(_retry(door, TENANT_A, sealed[:-2] + ("AA" if not sealed.endswith("AA") else "BB")))
+
+        assert payload["error"]["code"] == -32602
+        assert payload["error"]["message"] == REFUSED
+        assert len(door.upstream.received) == before
+
+
+def test_the_upstreams_raw_state_is_refused() -> None:
+    """A caller cannot hand the upstream a state of its own making, the upstream's real one included."""
+    with _door() as door:
+        _input_required(door)
+        before = len(door.upstream.received)
+        payload = jsonrpc(_retry(door, TENANT_A, STATE))
+
+        assert payload["error"]["message"] == REFUSED
+        assert len(door.upstream.received) == before
+
+
+def test_another_tenant_cannot_replay_a_callers_state() -> None:
+    with _door() as door:
+        sealed = _input_required(door, TENANT_A)["requestState"]
+        before = len(door.upstream.received)
+        payload = jsonrpc(_retry(door, TENANT_B, sealed))
+
+        assert payload["error"]["code"] == -32602
+        assert payload["error"]["message"] == REFUSED
+        assert len(door.upstream.received) == before
+
+
+def test_a_state_issued_for_one_tool_does_not_reach_another() -> None:
+    with _door() as door:
+        sealed = _input_required(door)["requestState"]
+        before = len(door.upstream.received)
+
+        assert jsonrpc(_retry(door, TENANT_A, sealed, tool=OTHER))["error"]["message"] == REFUSED
+        assert jsonrpc(_retry(door, TENANT_A, sealed, arguments={"x": "changed"}))["error"]["message"] == REFUSED
+        assert len(door.upstream.received) == before
+
+
+def test_a_retry_is_governed_like_any_call() -> None:
+    """A deny that lands between the rounds refuses the retry; the state is no pass."""
+    from mcp_hangar.domain.services.tool_access_resolver import get_tool_access_resolver
+    from mcp_hangar.domain.value_objects import ToolAccessPolicy
+    from tests.integration._front_door_harness import SERVER
+
+    with _door() as door:
+        sealed = _input_required(door)["requestState"]
+        before = len(door.upstream.received)
+        get_tool_access_resolver().set_standalone_member_policy(SERVER, TENANT_A, ToolAccessPolicy(deny_list=(TOOL,)))
+        payload = jsonrpc(_retry(door, TENANT_A, sealed))
+
+        assert "error" in payload or payload["result"].get("isError"), payload
+        assert len(door.upstream.received) == before
+
+
+def test_answers_without_a_state_go_to_the_upstream_as_sent() -> None:
+    with _door() as door:
+        params = {"name": TOOL, "arguments": {}, "inputResponses": {"q": ANSWER}}
+        jsonrpc(door.post(TENANT_A, "tools/call", params))
+
+        assert door.upstream.received[-1]["inputResponses"] == {"q": ANSWER}
+        assert "requestState" not in door.upstream.received[-1]
+
+
+def test_a_legacy_caller_gets_a_tool_error_that_says_why() -> None:
+    """2025-11-25 has no InputRequiredResult: an honest refusal, the decision recorded on #2313."""
+    from mcp_hangar.fastmcp_server.input_required_relay import UNSUPPORTED_TEXT
+
+    with _door() as door:
+        payload = jsonrpc(door.call(TENANT_A, TOOL, era=LEGACY, capabilities={"elicitation": {}}))
+
+        assert payload["result"]["isError"] is True, payload
+        assert payload["result"]["content"][0]["text"] == UNSUPPORTED_TEXT
+        assert "resultType" not in payload["result"] or payload["result"]["resultType"] == "complete"
+        forwarded = door.upstream.received[-1]["_meta"].get("io.modelcontextprotocol/clientCapabilities")
+        assert not forwarded, forwarded
+
+
+def test_a_legacy_prompt_caller_gets_an_error_that_says_why() -> None:
+    from mcp_hangar.fastmcp_server.input_required_relay import UNSUPPORTED_TEXT
+
+    with _door() as door:
+        payload = jsonrpc(door.post(TENANT_A, "prompts/get", {"name": PROMPT}, era=LEGACY))
+
+        assert payload["error"]["message"] == UNSUPPORTED_TEXT, payload
+
+
+def test_answers_bound_for_a_server_an_egress_policy_governs_are_refused() -> None:
+    """The owner's decision on #2313: no L7 rule reads inputResponses yet, so they do not pass one."""
+    from mcp_hangar.domain.policies.egress_l7 import L7Policy, PolicyMode, ToolAction
+    from mcp_hangar.fastmcp_server.input_required_relay import UNINSPECTED_TEXT
+    from mcp_hangar.server.context import get_context
+    from tests.integration._front_door_harness import SERVER
+
+    for mode in (PolicyMode.ENFORCE, PolicyMode.AUDIT):
+        with _door() as door:
+            server = get_context().get_mcp_server(SERVER)
+            server.set_l7_policy(L7Policy(default_action=ToolAction.ALLOW, mode=mode))
+            sealed = _input_required(door)["requestState"]  # asking is not refused
+            before = len(door.upstream.received)
+
+            payload = jsonrpc(_retry(door, TENANT_A, sealed))
+
+            assert payload["result"]["isError"] is True, payload
+            assert payload["result"]["content"][0]["text"] == UNINSPECTED_TEXT
+            assert len(door.upstream.received) == before
+            # A retry with the state alone carries no answer nobody read.
+            state_only = {"name": TOOL, "arguments": {}, "requestState": sealed}
+            assert not jsonrpc(door.post(TENANT_A, "tools/call", state_only))["result"].get("isError")
+
+
+def test_a_prompt_that_asks_for_input_is_relayed_and_its_retry_reaches_the_upstream() -> None:
+    """SEP-2322 is not only for tools: ``prompts/get`` answers an InputRequiredResult too."""
+    with _door() as door:
+        first = jsonrpc(door.post(TENANT_A, "prompts/get", {"name": PROMPT}, extra_headers=NAMED))
+        assert first["result"]["resultType"] == "input_required", first
+        sealed = first["result"]["requestState"]
+        assert STATE not in sealed
+
+        retry = {"name": PROMPT, "inputResponses": {"q": ANSWER}, "requestState": sealed}
+        done = jsonrpc(door.post(TENANT_A, "prompts/get", retry, extra_headers=NAMED))
+
+        assert "error" not in done, done
+        assert door.upstream.received[-1]["requestState"] == STATE
+        assert door.upstream.received[-1]["inputResponses"] == {"q": ANSWER}
+        text = json.loads(done["result"]["messages"][0]["content"]["text"])
+        assert text == {"answers": {"q": ANSWER}, "state": STATE}
+        assert jsonrpc(door.post(TENANT_B, "prompts/get", retry, extra_headers=NAMED))["error"]["message"] == REFUSED

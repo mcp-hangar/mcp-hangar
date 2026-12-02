@@ -76,7 +76,9 @@ _META_CAPABILITIES_KEY_LEGACY = "io.modelcontextprotocol/capabilities"
 # so the wire contract had two definitions that nothing held in step (#1492).
 
 
-def inject_protocol_meta(params: dict[str, Any], *, modern_envelope: bool = True) -> dict[str, Any]:
+def inject_protocol_meta(
+    params: dict[str, Any], *, modern_envelope: bool = True, method: str | None = None
+) -> dict[str, Any]:
     """Return ``params`` with Hangar's protocol context merged into ``params._meta``.
 
     A stateless upstream (SEP-2575) has no initialize handshake, so the protocol
@@ -102,6 +104,9 @@ def inject_protocol_meta(params: dict[str, Any], *, modern_envelope: bool = True
     augmentation to the upstream and gates it on the *caller* having declared the
     extension, so an upstream that follows the spec never mints a task for a
     client that declared nothing. Hangar is that client on the wire.
+
+    *method* is the request's: the caller's input capabilities go only on a
+    ``tools/call`` or ``prompts/get`` whose answer is relayed to it (#2313).
     """
     meta = dict(params.get("_meta") or {})
     if not modern_envelope:
@@ -116,9 +121,13 @@ def inject_protocol_meta(params: dict[str, Any], *, modern_envelope: bool = True
 
     # Always present, `{}` when Hangar declares nothing (#2009): the key is
     # required on every modern request, and a stateless upstream answers a
-    # request without it -32602. Roots, sampling and elicitation are never
-    # declared: Hangar refuses every server-to-client request it is sent.
-    meta.setdefault(_META_CLIENT_CAPABILITIES_KEY, forwardable_client_capabilities() or {})
+    # request without it -32602. Roots, sampling and elicitation are declared
+    # only as the caller's own, where the caller is handed the upstream's
+    # InputRequiredResult (#2313); Hangar answers no input request itself.
+    meta.setdefault(
+        _META_CLIENT_CAPABILITIES_KEY,
+        {**(forwardable_client_capabilities() or {}), **_caller_input_capabilities(method)},
+    )
     return {**params, "_meta": meta}
 
 
@@ -141,6 +150,19 @@ def set_task_relay_wired(wired: bool) -> None:
 def is_task_relay_wired() -> bool:
     """Whether Hangar can honestly stand behind a forwarded Tasks declaration."""
     return _task_relay_wired
+
+
+#: The requests whose answer the front door relays to the caller, input requests included (#2313).
+_INPUT_RELAYED_METHODS = frozenset({"tools/call", "prompts/get"})
+
+
+def _caller_input_capabilities(method: str | None) -> dict[str, Any]:
+    """The caller's input capabilities (#2313), only on the request whose answer goes back to it, never a refresh."""
+    if method not in _INPUT_RELAYED_METHODS:
+        return {}
+    from .context import caller_input_capabilities_var
+
+    return dict(caller_input_capabilities_var.get() or {})
 
 
 def forwardable_client_capabilities() -> dict[str, Any] | None:

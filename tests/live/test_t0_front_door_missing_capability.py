@@ -5,14 +5,16 @@ BLACK-BOX against a REAL ``mcp-hangar serve --http`` with
 streamable-HTTP ``/mcp`` surface. Its one upstream is a real SDK server over
 HTTP (``_capability_server.py``, stateless, 2026-07-28) whose tool answers
 ``-32021`` naming ``{"sampling": {}}`` on HTTP 400 when sampling was not
-declared. Hangar declares no sampling upstream, so the upstream always says so.
+declared. Hangar declares sampling upstream only as a 2026-07-28 caller's own
+(#2313), so the upstream says so to a caller that did not declare it.
 
 - A 2026-07-28 caller that declared nothing gets HTTP 400 and the ``-32021``,
   with ``data.requiredCapabilities`` naming sampling and its own request id.
   Before #2315 it got a tool result, ``isError: true``, text
   ``tool_error: HTTP error: 400``, on HTTP 200.
-- A caller that declared sampling keeps the tool error: telling it to declare
-  what it declared would be false.
+- A caller that declared sampling is served: its declaration reaches the
+  upstream (#2313). Before, Hangar declared nothing for it, and it kept a tool
+  error, since telling it to declare what it declared would be false.
 
 Skip-safe like the rest of the tier. Run with::
 
@@ -166,10 +168,11 @@ def test_a_caller_that_declared_nothing_gets_the_minus_32021_on_a_400(front_door
     assert payload["error"]["message"] == "Client must declare the sampling capability"
 
 
-def test_a_caller_that_declared_sampling_keeps_the_tool_error(front_door: _FrontDoor) -> None:
+def test_a_caller_that_declared_sampling_is_served(front_door: _FrontDoor) -> None:
     response = _post(front_door, "tools/call", {"name": _TOOL, "arguments": {}}, {"sampling": {}})
 
     assert response.status_code == 200, response.text[:300]
     payload = _payload(response)
     assert "error" not in payload, payload
-    assert payload["result"]["isError"] is True, payload
+    assert payload["result"]["isError"] is False, payload
+    assert payload["result"]["content"][0]["text"] == "sampled"

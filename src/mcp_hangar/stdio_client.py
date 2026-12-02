@@ -403,7 +403,7 @@ class StdioClient:
             # it. inject_protocol_meta returns a fresh dict, so the caller's is
             # never mutated. inject_trace_context is the outbound chokepoint
             # both transports share: it also removes any baggage.
-            params = inject_protocol_meta(params, modern_envelope=self.modern_envelope)
+            params = inject_protocol_meta(params, modern_envelope=self.modern_envelope, method=method)
             inject_trace_context(params["_meta"])
 
             request = {
@@ -467,7 +467,7 @@ class StdioClient:
             raise ClientError("client_closed")
 
         with upstream_call_span(method, params or {}):
-            sent_params = inject_protocol_meta(params or {}, modern_envelope=self.modern_envelope)
+            sent_params = inject_protocol_meta(params or {}, modern_envelope=self.modern_envelope, method=method)
             inject_trace_context(sent_params["_meta"])
 
             message = {"jsonrpc": "2.0", "method": method, "params": sent_params}

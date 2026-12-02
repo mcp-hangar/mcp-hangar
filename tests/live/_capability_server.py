@@ -5,7 +5,7 @@
 ``needs_sampling`` answers ``MissingRequiredClientCapabilityError`` (-32021)
 naming ``{"sampling": {}}`` when the request did not declare sampling, as
 2026-07-28 says a server must. The SDK sends that error on HTTP 400. Hangar
-declares no sampling upstream, so every call through it gets the error.
+declares sampling upstream only as a 2026-07-28 front-door caller's own (#2313).
 """
 
 import sys

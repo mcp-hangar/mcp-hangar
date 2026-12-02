@@ -105,6 +105,13 @@ class CallSpec:
     #: The HTTP request the call came in, recorded on its approval so a cancel
     #: that arrives as a request of its own finds it (#2289). None off HTTP.
     client_request: ClientRequest | None = None
+    #: A SEP-2322 retry's ``inputResponses`` and the upstream's own
+    #: ``requestState``, as wire keys merged into the upstream ``tools/call``
+    #: (#2313). None on every other call.
+    upstream_input: dict[str, Any] | None = None
+    #: The group member a retry must reach: the one that issued its state
+    #: (#2313). Only that member is selected; None selects as the group does.
+    pinned_member: str | None = None
 
 
 @dataclass
@@ -204,6 +211,9 @@ class CallResult:
     # front door may answer its caller with (#2315). Never serialized: no other
     # surface shows it. None for every other failure and every success.
     upstream_missing_capability: dict[str, Any] | None = None
+    # The server that answered a successful call: for a group, the member it
+    # selected (#2313). None for every failure.
+    served_by: str | None = None
 
 
 @dataclass

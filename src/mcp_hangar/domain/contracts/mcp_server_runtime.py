@@ -107,6 +107,7 @@ class SupportsToolInvocation(Protocol):
         l7_approval_id: str | None = None,
         progress_token: str | None = None,
         logical_target: str = "",
+        upstream_input: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Invoke a tool on the mcp_server.
 

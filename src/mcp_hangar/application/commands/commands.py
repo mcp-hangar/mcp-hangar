@@ -116,6 +116,9 @@ class InvokeToolCommand(Command):
     # mcp_server_id is the selected member. Audit is keyed on it (ADR-029 s5);
     # empty means the call named mcp_server_id itself.
     logical_target: str = ""
+    # A SEP-2322 retry's `inputResponses` and `requestState`, as the wire keys
+    # merged into the upstream `tools/call` (#2313); None otherwise.
+    upstream_input: dict[str, Any] | None = None
 
     def __init__(
         self,
@@ -126,6 +129,7 @@ class InvokeToolCommand(Command):
         l7_approval_id: str | None = None,
         progress_token: str | None = None,
         logical_target: str = "",
+        upstream_input: dict[str, Any] | None = None,
         **kwargs: object,
     ):
         object.__setattr__(self, "mcp_server_id", _resolve_legacy_mcp_server_id(mcp_server_id, kwargs))
@@ -135,6 +139,7 @@ class InvokeToolCommand(Command):
         object.__setattr__(self, "l7_approval_id", l7_approval_id)
         object.__setattr__(self, "progress_token", progress_token)
         object.__setattr__(self, "logical_target", logical_target)
+        object.__setattr__(self, "upstream_input", upstream_input)
         if kwargs:
             unexpected = ", ".join(sorted(kwargs))
             raise TypeError(f"Unexpected keyword argument(s): {unexpected}")

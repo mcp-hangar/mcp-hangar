@@ -19,7 +19,11 @@
 # `upstream_protocol: legacy` cannot start against this server today (#2317).
 #
 # ---------------------------------------------------------------------------
-# 1. Not relayed by the front door.
+# 1. Recorded decision on #2313 (2026-12-02): an upstream's InputRequiredResult
+#    is refused to a 2025-11-25 caller with a tool error that says why. The
+#    revision has no InputRequiredResult, and Hangar sends no server-to-client
+#    request (#2013), so the input these scenarios ask for cannot reach the
+#    caller. https://github.com/mcp-hangar/mcp-hangar/issues/2313#issuecomment-7342482009
 #
 # 2. Recorded decision. Resource URIs are namespaced (#1025); logging/setLevel
 #    is removed in 2026-07-28 (SEP-2575) and the Logging feature deprecated
@@ -31,11 +35,11 @@
 # ---------------------------------------------------------------------------
 
 server:
-  # -- 1. not relayed ---------------------------------------------------------
-  - tools-call-sampling # the upstream's InputRequiredResult is not relayed (#2313)
-  - tools-call-elicitation # #2313
-  - elicitation-sep1034-defaults # #2313
-  - elicitation-sep1330-enums # #2313
+  # -- 1. refused by decision ------------------------------------------------
+  - tools-call-sampling # InputRequiredResult refused to a 2025-11-25 caller, by decision (#2313)
+  - tools-call-elicitation # decision on #2313
+  - elicitation-sep1034-defaults # decision on #2313
+  - elicitation-sep1330-enums # decision on #2313
 
   # -- 2. recorded decision ---------------------------------------------------
   - resources-read-text # URIs are namespaced (#1025)
