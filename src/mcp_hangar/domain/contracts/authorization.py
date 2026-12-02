@@ -391,7 +391,9 @@ class IToolAccessPolicyStore(Protocol):
     """
 
     @abstractmethod
-    def set_policy(self, scope: str, target_id: str, policy: ToolAccessPolicy) -> None:
+    def set_policy(
+        self, scope: str, target_id: str, policy: ToolAccessPolicy, *, server_stamp: str | None = None
+    ) -> None:
         """Persist a tool access policy for a scope/target combination.
 
         Takes the whole policy rather than the two lists one command happens to
@@ -404,7 +406,15 @@ class IToolAccessPolicyStore(Protocol):
             scope: "mcp_server", "group", or "member".
             target_id: Identifier of the mcp_server, group, or member.
             policy: The policy to persist, in full.
+            server_stamp: The server the row is written for, so a later server
+                under the same id is not governed by it (#2331). None when no
+                server holds the id, or the scope is not a server's.
         """
+        ...
+
+    @abstractmethod
+    def get_server_stamp(self, scope: str, target_id: str) -> str | None:
+        """The ``server_stamp`` a stored row was written with, or None (#2331)."""
         ...
 
     @abstractmethod
@@ -441,6 +451,11 @@ class IToolAccessPolicyStore(Protocol):
         Returns:
             List of (scope, target_id, policy) tuples.
         """
+        ...
+
+    @abstractmethod
+    def list_stamped_policies(self) -> list[tuple[str, str, ToolAccessPolicy, str | None]]:
+        """Every stored policy with its ``server_stamp``, for the replay (#2331)."""
         ...
 
 
@@ -597,8 +612,14 @@ class NullToolAccessPolicyStore:
     Used when the policy storage module is not installed or during testing.
     """
 
-    def set_policy(self, scope: str, target_id: str, policy: ToolAccessPolicy) -> None:
+    def set_policy(
+        self, scope: str, target_id: str, policy: ToolAccessPolicy, *, server_stamp: str | None = None
+    ) -> None:
         """No-op: policy storage requires the auth module."""
+
+    def get_server_stamp(self, scope: str, target_id: str) -> str | None:
+        """No policies stored."""
+        return None
 
     def get_policy(self, scope: str, target_id: str) -> ToolAccessPolicy | None:
         """No policies stored."""
@@ -608,6 +629,10 @@ class NullToolAccessPolicyStore:
         """No-op."""
 
     def list_all_policies(self) -> list[tuple[str, str, ToolAccessPolicy]]:
+        """No policies stored."""
+        return []
+
+    def list_stamped_policies(self) -> list[tuple[str, str, ToolAccessPolicy, str | None]]:
         """No policies stored."""
         return []
 

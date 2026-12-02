@@ -36,12 +36,14 @@ from mcp_hangar.application.read_models.tool_projection import (
     get_tool_projection_registry,
     reset_tool_projection_registry,
 )
+from mcp_hangar.auth.policy_projection import server_stamp
 from mcp_hangar.domain.events import ConfigurationReloadFailed
 from mcp_hangar.domain.exceptions import (
     ConfigurationError,
     ConfigurationRestartRequiredError,
     ConfigurationUnavailableError,
 )
+from mcp_hangar.domain.model import McpServer
 from mcp_hangar.domain.policies.egress_l7 import L7Policy, ToolRules
 from mcp_hangar.domain.policies.header_exposure import clear_header_exposure_policies, get_header_exposure_policy
 from mcp_hangar.domain.services.tool_access_resolver import get_tool_access_resolver, reset_tool_access_resolver
@@ -77,6 +79,10 @@ IDS = (SERVER, "extra", "late", "other", "m1", "bad", "docker", "remote")
 def _server(**extra: Any) -> dict[str, Any]:
     """A server that is never started: reload only builds, stops and replaces it."""
     return {"mode": "subprocess", "command": ["python", "-c", "pass"], **extra}
+
+
+#: What the REST endpoint stamps a row of a `_server()` with (#2331).
+STAMP = server_stamp(McpServer(mcp_server_id=SERVER, mode="subprocess", command=["python", "-c", "pass"]))
 
 
 def _config(*, mode: str | None = None, servers: dict[str, Any] | None = None, **sections: Any) -> dict[str, Any]:
@@ -464,8 +470,8 @@ class TestGovernanceAcrossAReload:
         self, gateway: _Gateway, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """As startup replays the store after the file, so a reload and a restart agree."""
-        stored = [("provider", SERVER, DENY_Y), ("group", "g", DENY_Y)]
-        store = SimpleNamespace(list_all_policies=lambda: stored)
+        stored = [("provider", SERVER, DENY_Y, STAMP), ("group", "g", DENY_Y, None)]
+        store = SimpleNamespace(list_stamped_policies=lambda: stored)
         monkeypatch.setattr(get_context(), "auth_components", SimpleNamespace(tap_store=store))
         governed = _config(servers={SERVER: _server(tools={"deny_list": ["x"]})})
         gateway.boot(governed)
@@ -594,7 +600,7 @@ class _PolicyStore:
         self.reads = 0
         self.reading = threading.Event()
 
-    def list_all_policies(self) -> list[Any]:
+    def list_stamped_policies(self) -> list[Any]:
         self.reads += 1
         self.reading.set()
         time.sleep(self.delay)
@@ -605,7 +611,7 @@ class _PolicyStore:
 
 @pytest.fixture
 def store(monkeypatch: pytest.MonkeyPatch) -> _PolicyStore:
-    policy_store = _PolicyStore([("provider", SERVER, DENY_Y)])
+    policy_store = _PolicyStore([("provider", SERVER, DENY_Y, STAMP)])
     monkeypatch.setattr(get_context(), "auth_components", SimpleNamespace(tap_store=policy_store))
     return policy_store
 
@@ -655,7 +661,7 @@ class TestTheStoredPoliciesAcrossAReload:
         def a_rest_write_lands(full_config: dict[str, Any]) -> None:
             """Between the read when the reload was prepared and its commit."""
             apply_sections(full_config)
-            store.rows = [("provider", SERVER, DENY_Z)]
+            store.rows = [("provider", SERVER, DENY_Z, STAMP)]
             get_tool_access_resolver().set_mcp_server_policy(SERVER, DENY_Z)
 
         monkeypatch.setattr(loader, "apply_process_config", a_rest_write_lands)

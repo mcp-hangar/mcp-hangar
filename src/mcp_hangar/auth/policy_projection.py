@@ -19,6 +19,7 @@ the row.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any
 
 from mcp_hangar.domain.events import DomainEvent, ToolAccessPolicyCleared, ToolAccessPolicySet
@@ -30,8 +31,86 @@ from mcp_hangar.logging_config import get_logger
 logger = get_logger(__name__)
 
 
-def apply_stored_policy(resolver: ToolAccessResolver, scope: str, target_id: str, stored: ToolAccessPolicy) -> None:
-    """Enforce a stored policy, keeping the approval gate of an older row that cannot carry one (#915)."""
+#: The scopes whose target is one server, so a row can name the server it was written for (#2331).
+_SERVER_SCOPES = ("provider", "mcp_server")
+
+
+def server_stamp(mcp_server: Any) -> str:
+    """The server a stored row of its scope is bound to (#2331).
+
+    Its upstream (`McpServer.upstream_identity`): the same across restarts,
+    replicas and edits that keep the upstream, and different when another
+    upstream takes the id.
+    """
+    return f"upstream:{mcp_server.upstream_identity()}"
+
+
+def current_server_stamp(mcp_server_id: str) -> str | None:
+    """The stamp of whichever server holds *mcp_server_id* now, or None: what a REST write is stamped with."""
+    from mcp_hangar.server.state import get_runtime, get_runtime_mcp_servers
+
+    mcp_server = get_runtime().repository.get(mcp_server_id)
+    if mcp_server is None:
+        mcp_server = get_runtime_mcp_servers().get_mcp_server(mcp_server_id)
+    return None if mcp_server is None else server_stamp(mcp_server)
+
+
+def declared_server_stamp(mcp_server_id: str, servers: Mapping[str, Any] | None = None) -> str | None:
+    """The stamp of the server the file declares under *mcp_server_id*, or None when it declares none.
+
+    A row is checked only against a server the file declares, whose policy the
+    file then supplies. A server made over REST, hot-loaded or discovered keeps
+    its row as before. *servers* are the ones a reload is putting in force.
+    """
+    if servers is not None:
+        mcp_server = servers.get(mcp_server_id)
+    else:
+        from mcp_hangar.server.config import declared_server
+
+        mcp_server = declared_server(mcp_server_id)
+    return None if mcp_server is None else server_stamp(mcp_server)
+
+
+def apply_stored_policy(
+    resolver: ToolAccessResolver,
+    scope: str,
+    target_id: str,
+    stored: ToolAccessPolicy,
+    *,
+    stamp: str | None = None,
+    stamp_now: str | None = None,
+) -> None:
+    """Enforce a stored policy, keeping the approval gate of an older row that cannot carry one (#915).
+
+    A row of a server's scope governs only the server it was written for
+    (#2331): *stamp* names that server, *stamp_now* the one the file declares
+    under the id now.
+    A row written for another server is skipped, and the scope holds what it
+    would with no row. A row that names no server, written before rows were
+    stamped or for an id no server held, may only narrow what the file
+    declares for the id.
+    """
+    declared = resolver.declared_policy(scope, target_id) if scope in _SERVER_SCOPES else None
+    if scope in _SERVER_SCOPES and stamp is not None and stamp_now is not None and stamp != stamp_now:
+        resolver.clear_stored_policy(scope, target_id)
+        logger.warning(
+            "tap_stored_policy_skipped_for_another_server",
+            scope=scope,
+            target_id=target_id,
+            detail="the row was written for an earlier server under this id and stays stored for a replica running it",
+        )
+        return
+    if stamp is None and declared is not None:
+        # The merge keeps the file's approval list, so nothing is carried after it.
+        resolver.set_stored_policy(scope, target_id, ToolAccessPolicy.merge(declared, stored))
+        logger.warning(
+            "tap_stored_policy_unstamped_narrowed",
+            scope=scope,
+            target_id=target_id,
+            detail="the row names no server, so it only narrows the policy the file declares",
+            hint="set the policy again over REST, or clear it",
+        )
+        return
     policy = stored
     if not stored.approval_list:
         in_force = resolver.get_configured_policy(scope, target_id)
@@ -42,6 +121,15 @@ def apply_stored_policy(resolver: ToolAccessResolver, scope: str, target_id: str
                 scope=scope,
                 target_id=target_id,
                 reason="stored_row_predates_approval_columns",
+            )
+    if declared is not None:
+        lifted = sorted(
+            (set(declared.deny_list) - set(policy.deny_list))
+            | (set(declared.approval_list) - set(policy.approval_list))
+        )
+        if lifted:
+            logger.warning(
+                "tap_stored_policy_lifts_declared_patterns", scope=scope, target_id=target_id, patterns=lifted
             )
     resolver.set_stored_policy(scope, target_id, policy)
 
@@ -62,6 +150,7 @@ class ToolAccessPolicyProjection:
             return
         try:
             stored = self._tap_store.get_policy(event.scope, event.target_id)
+            stamp = self._tap_store.get_server_stamp(event.scope, event.target_id) if stored is not None else None
         except Exception as error:  # noqa: BLE001 -- fault-barrier: one unreadable row must not stall the tail
             logger.warning(
                 "tool_access_policy_row_unreadable",
@@ -77,5 +166,12 @@ class ToolAccessPolicyProjection:
             if resolver.clear_stored_policy(event.scope, event.target_id):
                 logger.info("tool_access_policy_cleared_applied", scope=event.scope, target_id=event.target_id)
             return
-        apply_stored_policy(resolver, event.scope, event.target_id, stored)
+        apply_stored_policy(
+            resolver,
+            event.scope,
+            event.target_id,
+            stored,
+            stamp=stamp,
+            stamp_now=declared_server_stamp(event.target_id),
+        )
         logger.info("tool_access_policy_applied", scope=event.scope, target_id=event.target_id)

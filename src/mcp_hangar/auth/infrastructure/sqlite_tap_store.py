@@ -24,6 +24,7 @@ CREATE TABLE IF NOT EXISTS tool_access_policies (
     approval_list TEXT NOT NULL DEFAULT '[]',
     approval_timeout_seconds INTEGER,
     approval_channel TEXT,
+    server_stamp TEXT,
     updated_at  TEXT NOT NULL DEFAULT (datetime('now')),
     PRIMARY KEY (scope, target_id)
 );
@@ -36,6 +37,7 @@ _ADDED_COLUMNS = (
     ("approval_list", "TEXT NOT NULL DEFAULT '[]'"),
     ("approval_timeout_seconds", "INTEGER"),
     ("approval_channel", "TEXT"),
+    ("server_stamp", "TEXT"),
 )
 
 #: The approval columns are nullable rather than carrying a SQL default: the
@@ -117,7 +119,9 @@ class SQLiteToolAccessPolicyStore:
         conn.commit()
         logger.info("sqlite_tap_store_initialized", db_path=self._db_path)
 
-    def set_policy(self, scope: str, target_id: str, policy: ToolAccessPolicy) -> None:
+    def set_policy(
+        self, scope: str, target_id: str, policy: ToolAccessPolicy, *, server_stamp: str | None = None
+    ) -> None:
         """Persist a tool access policy (upsert).
 
         Args:
@@ -125,21 +129,23 @@ class SQLiteToolAccessPolicyStore:
             target_id: Provider/group/member identifier.
             policy: The policy to persist, in full -- including the approval
                 gate, which the store used to have no column for (#915).
+            server_stamp: The server the row was written for (#2331), or None.
         """
         conn = self._get_connection()
         conn.execute(
             """
             INSERT INTO tool_access_policies (
                 scope, target_id, allow_list, deny_list,
-                approval_list, approval_timeout_seconds, approval_channel, updated_at
+                approval_list, approval_timeout_seconds, approval_channel, server_stamp, updated_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now'))
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
             ON CONFLICT(scope, target_id) DO UPDATE SET
                 allow_list = excluded.allow_list,
                 deny_list = excluded.deny_list,
                 approval_list = excluded.approval_list,
                 approval_timeout_seconds = excluded.approval_timeout_seconds,
                 approval_channel = excluded.approval_channel,
+                server_stamp = excluded.server_stamp,
                 updated_at = datetime('now')
             """,
             (
@@ -150,6 +156,7 @@ class SQLiteToolAccessPolicyStore:
                 json.dumps(list(policy.approval_list)),
                 policy.approval_timeout_seconds,
                 policy.approval_channel,
+                server_stamp,
             ),
         )
         conn.commit()
@@ -194,15 +201,30 @@ class SQLiteToolAccessPolicyStore:
         conn.commit()
         logger.info("tap_policy_cleared", scope=scope, target_id=target_id)
 
+    def get_server_stamp(self, scope: str, target_id: str) -> str | None:
+        """The server a stored row was written for, or None (#2331)."""
+        row = (
+            self._get_connection()
+            .execute(
+                "SELECT server_stamp FROM tool_access_policies WHERE scope = ? AND target_id = ?", (scope, target_id)
+            )
+            .fetchone()
+        )
+        return None if row is None else row["server_stamp"]
+
     def list_all_policies(self) -> list[tuple[str, str, ToolAccessPolicy]]:
         """Return all stored policies for startup replay.
 
         Returns:
             List of (scope, target_id, policy) tuples.
         """
+        return [(scope, target_id, policy) for scope, target_id, policy, _ in self.list_stamped_policies()]
+
+    def list_stamped_policies(self) -> list[tuple[str, str, ToolAccessPolicy, str | None]]:
+        """Every stored policy with the server its row was written for (#2331)."""
         conn = self._get_connection()
         rows = conn.execute("SELECT * FROM tool_access_policies").fetchall()
-        return [(row["scope"], row["target_id"], _policy_from_row(row)) for row in rows]
+        return [(row["scope"], row["target_id"], _policy_from_row(row), row["server_stamp"]) for row in rows]
 
     def close(self) -> None:
         """Close the thread-local connection."""

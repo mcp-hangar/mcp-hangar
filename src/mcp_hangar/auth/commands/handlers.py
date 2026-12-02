@@ -427,8 +427,12 @@ class SetToolAccessPolicyHandler(CommandHandler):
         # 1. Persist the same policy the resolver is about to enforce. Writing
         #    the command's two lists here instead left the store holding less
         #    than the resolver, and the next restart replayed that lesser row
-        #    over the gate (#915).
-        self._tap_store.set_policy(command.scope, command.target_id, policy)
+        #    over the gate (#915). Stamped with the server it is written for,
+        #    so the replay does not hand it to a later server under the id (#2331).
+        from mcp_hangar.auth.policy_projection import current_server_stamp
+
+        stamp = current_server_stamp(command.target_id) if command.scope in ("provider", "mcp_server") else None
+        self._tap_store.set_policy(command.scope, command.target_id, policy, server_stamp=stamp)
 
         # 2. Update in-memory resolver so runtime enforcement is immediate.
         #    As a stored policy, so a clear can take it back (#2178).
