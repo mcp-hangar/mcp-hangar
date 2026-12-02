@@ -178,6 +178,7 @@ class InvokeToolHandler(BaseMcpServerHandler):
                 l7_approval_id=command.l7_approval_id,
                 progress_token=command.progress_token,
                 logical_target=command.logical_target,
+                upstream_input=command.upstream_input,
             )
 
         except Exception as e:  # noqa: BLE001 -- fault-barrier: catch for metrics recording, then re-raise

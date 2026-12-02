@@ -43,7 +43,7 @@ from ....domain.model.mcp_server import (
     START_REFUSED_IN_BACKOFF,
     START_REFUSED_NOT_REVIVED_BY_CALLS,
 )
-from ....domain.model.mcp_server_group import RouteReason
+from ....domain.model.mcp_server_group import MemberSelection, RouteReason
 from ....domain.policies.header_exposure import set_group_owners
 from ....domain.services import get_tool_access_resolver
 from ....domain.services.access_decision import decide
@@ -364,6 +364,14 @@ _HEADER_WITHHELD = "ToolHeaderWithheldError"
 def _withdrawn_message(tool: str) -> str:
     """What a call of a withdrawn *tool* is told. A task's follow-up is told the same (#1473)."""
     return f"Tool '{tool}' is withdrawn for this tenant"
+
+
+def _selection(group: Any, tenant_id: str | None, pinned_member: str | None) -> MemberSelection:
+    """The member a call to *group* goes to, and why; a pinned retry (#2313) gets its member, if routable, or none."""
+    if pinned_member is None:
+        return cast(MemberSelection, group.select_member_with_reason(tenant_id))
+    member = next((m for m in group.route_candidates(tenant_id) if m.id.value == pinned_member), None)
+    return MemberSelection(member, RouteReason.PINNED if member is not None else RouteReason.NO_AVAILABLE_MEMBER)
 
 
 def _target(mcp_server: str, is_group: bool, target_server_id: str, owning_groups: tuple[str, ...]) -> Target:
@@ -2091,7 +2099,7 @@ class BatchExecutor:
         p.group_obj = GROUPS.get(p.call.mcp_server)
         if p.group_obj:
             p.is_group = True
-            selection = p.group_obj.select_member_with_reason(p.caller_tenant_id)
+            selection = _selection(p.group_obj, p.caller_tenant_id, p.call.pinned_member)
             if selection.member is None:
                 record_route(None, selection.reason.value)
                 return p.refuse(f"No available member in group '{p.call.mcp_server}'", "NoAvailableMemberError")
@@ -2848,6 +2856,7 @@ class BatchExecutor:
                     # What the caller named, so the call's audit record is
                     # keyed on the group and not the member (#1594).
                     logical_target=call.mcp_server,
+                    upstream_input=call.upstream_input,
                 )
                 l7_holder[0] = L7VerdictHolder()
                 with holding_l7_verdict(l7_holder[0]):
@@ -2974,6 +2983,7 @@ class BatchExecutor:
             result=result,
             elapsed_ms=elapsed_ms,
             retry_metadata=retry_meta,
+            served_by=dispatch_server_id,
         )
 
 

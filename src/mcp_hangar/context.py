@@ -66,6 +66,12 @@ routing_headers_var: ContextVar[Mapping[str, str] | None] = ContextVar("routing_
 #: Unbound means no, so a path that never binds it is never handed a task.
 caller_polls_tasks_var: ContextVar[bool] = ContextVar("caller_polls_tasks", default=False)
 
+#: The ``sampling``/``elicitation``/``roots`` the caller declared, bound only where
+#: an upstream's ``InputRequiredResult`` is relayed back to it (#2313). Unbound: none.
+caller_input_capabilities_var: ContextVar[Mapping[str, Any] | None] = ContextVar(
+    "caller_input_capabilities", default=None
+)
+
 #: Where the listing path records that ``Mcp-Param-*`` validation was skipped
 #: for this POST. The carrier is ``request.state`` and not a contextvar because
 #: :func:`bind_routing_headers` rebuilds the mapping from the raw request

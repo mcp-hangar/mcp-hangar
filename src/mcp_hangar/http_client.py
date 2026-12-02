@@ -1061,7 +1061,7 @@ class HttpClient:
         params actually sent (#2011): see `_standard_headers`, and the
         *mirrored* ``Mcp-Param-*`` headers of a ``tools/call``.
         """
-        sent = inject_protocol_meta(params or {}, modern_envelope=self.modern_envelope)
+        sent = inject_protocol_meta(params or {}, modern_envelope=self.modern_envelope, method=method)
         headers = _standard_headers(method, sent)
         headers.update(mirrored or {})
         # SEP-414: trace context rides in params._meta as well as the headers,

@@ -43,12 +43,17 @@ import asyncio
 import logging
 from typing import Any
 
+from mcp_types import INTERNAL_ERROR
+
 from mcp_hangar._sdk_compat import INVALID_PARAMS, lowlevel_server, make_mcp_error
 
 logger = logging.getLogger(__name__)
 
 #: JSON-RPC method-not-found, as an upstream reports "I do not do completions".
 METHOD_NOT_FOUND = -32601
+
+#: Where :func:`_relay` names the server that answered, beside the JSON-RPC response.
+_SERVED_BY = "hangar_served_by"
 
 
 def _completion_target(tenant_id: str | None, ref: Any) -> str | None:
@@ -119,7 +124,7 @@ def _caller_tenant() -> str | None:
     return identity.caller.tenant_id if identity is not None else None
 
 
-def _member_answering(group: Any, method: str) -> Any:
+def _member_answering(group: Any, method: str, pinned: str | None = None) -> Any:
     """The member of *group* that answers *method* for the caller, chosen as a call chooses it (#1784).
 
     A listing is answered by a member a call for this tenant may be routed to
@@ -132,24 +137,27 @@ def _member_answering(group: Any, method: str) -> Any:
     from ..domain.value_objects.mcp_server import McpServerState
 
     tenant_id = _caller_tenant()
+    if pinned is not None:
+        # A SEP-2322 retry: the member that issued its state, or none (#2313).
+        return next((m for m in group.route_candidates(tenant_id) if m.id.value == pinned), None)
     if method in _LISTINGS:
         running = (m for m in group.route_candidates(tenant_id) if m.state_snapshot is McpServerState.READY)
         return next(running, None)
     return group.select_member_for(tenant_id)
 
 
-def _relay(mcp_server_id: str, method: str, params: dict[str, Any]) -> dict[str, Any]:
-    """Forward a prompt request to the owning upstream (a group via a member)."""
+def _relay(mcp_server_id: str, method: str, params: dict[str, Any], pinned: str | None = None) -> dict[str, Any]:
+    """Forward a prompt request to the owning upstream (a group via a member, *pinned* if set); name who answered."""
     from ..server.context import get_context
 
     ctx = get_context()
     server = ctx.get_mcp_server(mcp_server_id)
     if server is None:
         group = ctx.get_group(mcp_server_id)
-        server = _member_answering(group, method) if group else None
+        server = _member_answering(group, method, pinned) if group else None
     if server is None:
         return {"error": {"code": INVALID_PARAMS, "message": "upstream unavailable"}}
-    return server.relay_request(method, params)
+    return {**server.relay_request(method, params), _SERVED_BY: server.id.value}
 
 
 def _build_prompt_map(tenant_id: str | None) -> dict[str, tuple[str, dict[str, Any]]]:
@@ -232,15 +240,22 @@ def maybe_register_prompt_proxy(mcp: Any) -> bool:
         ListPromptsResult,
         PaginatedRequestParams,
     )
+    from mcp_types.methods import is_input_required
 
-    from ..context import get_identity_context
+    from ..context import caller_input_capabilities_var, get_identity_context
 
     # Every handler below reaches an upstream for the caller, so each refuses a
     # suspended session first (GHSA-fhwh-fmq2-7m5c). Lazily, like the rest.
     from ..server.session_guard import refuse_request_if_session_suspended
+    from . import input_required_relay as mrtr
     from .asgi import bind_caller_identity, release_caller_identity
     from .flat_tool_projection import projected_list_cache_hints
     from .resource_link_read_through import project_result_uris
+
+    def _group(server_id: str) -> Any:
+        from ..server.context import get_context
+
+        return get_context().get_group(server_id)
 
     def _tenant() -> str | None:
         identity = get_identity_context()
@@ -273,9 +288,19 @@ def maybe_register_prompt_proxy(mcp: Any) -> bool:
             if name not in prompt_map:
                 raise make_mcp_error(INVALID_PARAMS, f"Unknown prompt: {name}")
             server_id, _prompt = prompt_map[name]
-            response = await asyncio.to_thread(
-                _relay, server_id, "prompts/get", {"name": name, "arguments": params.arguments or {}}
-            )
+            # A SEP-2322 retry reaches its issuer, for its caller, or nowhere (#2313).
+            upstream_input, issuer = mrtr.retry_input(ctx, low)
+            pinned = mrtr.pinned_member(issuer, server_id, _group(server_id)) if issuer else None
+            relaying = mrtr.relays_to(ctx, low)
+            caps = caller_input_capabilities_var.set(mrtr.input_capabilities(ctx) if relaying else None)
+            try:
+                # The pin only when there is one, so `_relay` keeps its three-argument call.
+                relay_params = {**(upstream_input or {}), "name": name, "arguments": params.arguments or {}}
+                response = await asyncio.to_thread(
+                    _relay, server_id, "prompts/get", relay_params, *((pinned,) if pinned else ())
+                )
+            finally:
+                caller_input_capabilities_var.reset(caps)
             if "error" in response:
                 error = response["error"]
                 raise make_mcp_error(error.get("code", INVALID_PARAMS), error.get("message", "prompt error"))
@@ -284,6 +309,11 @@ def maybe_register_prompt_proxy(mcp: Any) -> bool:
             # URI rewrite as a tool result, or the client gets a URI the
             # gateway cannot resolve (#1025).
             project_result_uris(tenant_id, server_id, result)
+            if is_input_required(result):
+                if not relaying:
+                    # 2025-11-25 has no InputRequiredResult (#2313's recorded decision).
+                    raise make_mcp_error(INTERNAL_ERROR, mrtr.UNSUPPORTED_TEXT)
+                return mrtr.relayed(dict(result), response.get(_SERVED_BY) or server_id)
             return GetPromptResult.model_validate(result)
         finally:
             release_caller_identity(token)

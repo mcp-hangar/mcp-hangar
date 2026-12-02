@@ -71,6 +71,7 @@ from mcp.shared.inbound import (
     validate_mcp_param_headers,
     x_mcp_header_map,
 )
+from mcp_types.methods import is_input_required
 
 from mcp_hangar._sdk_compat import (
     METHOD_NOT_FOUND,
@@ -89,6 +90,7 @@ from ..application.read_models.tool_projection import get_tool_projection_regist
 from ..context import (
     PARAM_VALIDATED_HEADERS_ATTR,
     PARAM_VALIDATION_STATE_ATTR,
+    caller_input_capabilities_var,
     get_identity_context,
     param_headers_unchecked,
     predates_param_validation,
@@ -100,6 +102,7 @@ from ..domain.services.tool_access_resolver import PolicyKind, get_tool_access_r
 from ..domain.value_objects.access import Caller, Target
 from ..logging_config import should_log_now
 from ..tasks_wire import HEADER_MISMATCH
+from . import input_required_relay as mrtr
 from .catalogue_warmup import is_warming, wait_for_catalogue
 from .flat_call_log import as_client_result, logging_each_call, note_failure
 from .header_verdicts import HEADER_EXPOSURE_REFUSE_BOOT, denied_header_exposure
@@ -1055,6 +1058,30 @@ def _authorize_flat_call(
     return refused.get(0), roles.get(0, ())
 
 
+def _uninspected_answers(upstream_input: dict[str, Any] | None, mcp_server: str, pinned: str | None) -> Any:
+    """A refusal (a ``CallResult``) of answers no L7 rule reads yet (#2342), bound for an L7-governed server."""
+    from ..server.context import get_context
+    from ..server.tools.batch import CallResult
+
+    if not mrtr.carries_answers(upstream_input):
+        return None
+    group = _groups().get(mcp_server)
+    target = None if group is not None else get_context().get_mcp_server(mcp_server)
+    if not mrtr.answers_uninspected(target, group, pinned):
+        return None
+    return CallResult(index=0, call_id="", success=False, error=mrtr.UNINSPECTED_TEXT, error_type=mrtr.UNINSPECTED)
+
+
+def _answer(answer: dict[str, Any], relaying: bool, served_by: str) -> Any:
+    """*answer* for the caller: an ``InputRequiredResult`` relayed, or refused to a 2025-11-25 caller (#2313)."""
+    if relaying:
+        return mrtr.relayed(answer, served_by)
+    if is_input_required(answer):
+        note_failure(mrtr.UNSUPPORTED)
+        return _failed_flat_result(mrtr.UNSUPPORTED_TEXT, None)
+    return answer
+
+
 def _refusing_suspended_sessions(call_tool: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
     """Refuse a suspended session before the flat ``tools/call`` does anything.
 
@@ -1275,12 +1302,17 @@ def register_flat_tool_handlers(mcp: FastMCP) -> None:
         # the executor governs it by every group that owns it, as it governs
         # `hangar_call` naming that member. See `_member_to_group`.
         mcp_server_id = _member_to_group().get(mcp_server_id, mcp_server_id)
+        # A SEP-2322 retry goes to the server that issued its state, for the
+        # caller it was issued to, or nowhere (#2313).
+        upstream_input, issuer = mrtr.retry_input(mcp_ctx, low)
+        pinned = mrtr.pinned_member(issuer, mcp_server_id, _groups().get(mcp_server_id))
 
         # The caller's `tool:invoke`, checked as `hangar_call` checks it (#1622).
         # A refusal is a tool error, the shape every other refusal of an upstream
         # call takes here, and the call never reaches the executor.
         call_id = uuid.uuid4().hex[:12]
         refused, caller_roles = _authorize_flat_call(mcp_server_id, tool_name, call_id, mcp_ctx, identity)
+        refused = refused or _uninspected_answers(upstream_input, mcp_server_id, pinned)
         if refused is not None:
             note_failure(refused.error_type)
             return _failed_flat_result(refused.error, None, refused.refusal_meta)
@@ -1289,6 +1321,10 @@ def register_flat_tool_handlers(mcp: FastMCP) -> None:
         # freshly minted token, and progress arriving on the standing GET
         # stream (#882) is translated back onto this caller's session.
         upstream_token = _register_caller_progress_forwarder(mcp_ctx)
+        # Its input requests come back to this caller only on 2026-07-28, so
+        # only there are its input capabilities declared upstream (#2313).
+        relaying = mrtr.relays_to(mcp_ctx, low)
+        input_token = caller_input_capabilities_var.set(mrtr.input_capabilities(mcp_ctx) if relaying else None)
 
         # Delegate to the executor `hangar_call` runs.  This reuses the full
         # enforcement path:
@@ -1325,6 +1361,8 @@ def register_flat_tool_handlers(mcp: FastMCP) -> None:
                             caller_roles=caller_roles,
                             caller_gone=caller_gone,
                             client_request=ClientRequest.of(mcp_ctx, call_id),
+                            upstream_input=upstream_input,
+                            pinned_member=pinned,
                         )
                     ],
                     max_concurrency=1,
@@ -1340,6 +1378,7 @@ def register_flat_tool_handlers(mcp: FastMCP) -> None:
                 )
             )
         finally:
+            caller_input_capabilities_var.reset(input_token)
             progress_relay.unregister(upstream_token)
 
         # A task the upstream created gets its owner recorded exactly as
@@ -1354,8 +1393,11 @@ def register_flat_tool_handlers(mcp: FastMCP) -> None:
         project_result_uris(tenant_id, mcp_server_id, result.result)
 
         # Success — a governed task is answered with its SEP-2663 task result
-        # (#1394), anything else with the raw result dict the lowlevel handler wraps.
-        return created_task or (result.result if result.result is not None else {})
+        # (#1394), an upstream's request for input with the InputRequiredResult a
+        # 2026-07-28 caller retries (#2313), anything else with the raw result
+        # dict the lowlevel handler wraps.
+        answer = result.result if result.result is not None else {}
+        return created_task or _answer(answer, relaying, result.served_by or mcp_server_id)
 
     # Register the handlers, replacing the defaults. SDK v1's lowlevel Server
     # exposes list_tools()/call_tool() registration decorators; SDK v2 dropped

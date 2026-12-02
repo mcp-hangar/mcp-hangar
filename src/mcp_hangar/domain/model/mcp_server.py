@@ -186,12 +186,22 @@ VALID_TRANSITIONS = {
 }
 
 
-def _tool_call_params(tool_name: str, arguments: dict[str, Any], progress_token: str | None) -> dict[str, Any]:
+def _tool_call_params(
+    tool_name: str,
+    arguments: dict[str, Any],
+    progress_token: str | None,
+    upstream_input: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     """The upstream ``tools/call`` params; ``_meta.progressToken`` only when asked (#883).
 
+    A SEP-2322 retry adds its ``inputResponses`` and ``requestState`` as sent
+    (#2313); nothing else of *upstream_input* can replace a key set here.
     A helper so the branch stays out of ``invoke_tool`` (CC baseline 18).
     """
-    params: dict[str, Any] = {"name": tool_name, "arguments": arguments}
+    params: dict[str, Any] = {
+        key: value for key, value in (upstream_input or {}).items() if key in ("inputResponses", "requestState")
+    }
+    params.update({"name": tool_name, "arguments": arguments})
     if progress_token is not None:
         params["_meta"] = {"progressToken": progress_token}
     return params
@@ -2125,6 +2135,7 @@ class McpServer(AggregateRoot):
         l7_approval_id: str | None = None,
         progress_token: str | None = None,
         logical_target: str = "",
+        upstream_input: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """
         Invoke a tool on this mcp_server.
@@ -2146,6 +2157,8 @@ class McpServer(AggregateRoot):
                 dispatched to this server as a group's member (#1594). Stored
                 on ToolInvocationCompleted/Failed, which audit keys on; empty
                 when the caller named this server.
+            upstream_input: A SEP-2322 retry's ``inputResponses`` and
+                ``requestState``, sent with the call as they are (#2313).
 
         Returns:
             Tool result dictionary
@@ -2272,7 +2285,7 @@ class McpServer(AggregateRoot):
             response = self._call_with_session_recovery(
                 client,
                 "tools/call",
-                _tool_call_params(tool_name, arguments, progress_token),
+                _tool_call_params(tool_name, arguments, progress_token, upstream_input),
                 timeout=timeout,
             )
         except (ResponseTooLarge, ParamHeaderRefusedError):

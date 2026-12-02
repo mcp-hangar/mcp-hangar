@@ -17,13 +17,17 @@
 #
 # The reference server alone passes every scenario this revision scores but
 # one: in `input-required-result-validate-input` it warns on its own on
-# `sep-2322-validate-input-responses`. Otherwise a line below is Hangar's (an
-# issue that tracks the fix), a recorded decision, or a fixture the reference
-# server lacks at this pin (it fails those on its own too).
+# `sep-2322-validate-input-responses` (#2318). Through the front door that
+# scenario passes: the gateway refuses the malformed `inputResponses` with
+# -32602 before they reach the upstream. The other `input-required-result-*`
+# scenarios pass since the front door relays an InputRequiredResult and its
+# retry (#2313). Otherwise a line below is Hangar's (an issue that tracks the
+# fix), a recorded decision, or a fixture the reference server lacks at this
+# pin (it fails those on its own too).
 #
 # ---------------------------------------------------------------------------
-# 1. Not relayed by the front door. The upstream answers; the caller does not
-#    get what it sent.
+# 1. Not projected by the front door. The upstream serves it; the caller is
+#    not shown it.
 #
 # 2. Recorded decision. The front door namespaces every resource URI it hands
 #    out as `hangar://<upstream>/<the upstream's URI>` (#1025), so a read of the
@@ -37,19 +41,7 @@
 # ---------------------------------------------------------------------------
 
 server:
-  # -- 1. not relayed ---------------------------------------------------------
-  - input-required-result-basic-elicitation # complete result instead of InputRequiredResult (#2313)
-  - input-required-result-basic-sampling # #2313
-  - input-required-result-basic-list-roots # #2313
-  - input-required-result-request-state # #2313
-  - input-required-result-multiple-input-requests # #2313
-  - input-required-result-multi-round # #2313
-  - input-required-result-missing-input-response # #2313
-  - input-required-result-non-tool-request # #2313
-  - input-required-result-result-type # #2313
-  - input-required-result-tampered-state # #2313
-  - input-required-result-capability-check # #2313
-  - input-required-result-validate-input # #2313; the reference server warns here on its own too (#2318)
+  # -- 1. not projected ------------------------------------------------------
   - server-stateless # its two list-changed hooks are unlisted upstream, so not projected (#2318)
 
   # -- 2. recorded decision ---------------------------------------------------
