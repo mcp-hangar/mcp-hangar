@@ -68,29 +68,54 @@ class SqliteDispatchCheckpoint(IDispatchCheckpoint):
                 "per-connection, so this would track a different database from the store. "
                 "Use InMemoryDispatchCheckpoint instead."
             )
-        with self._connect() as conn:
+        # One connection for the checkpoint's whole life, used under
+        # `self._lock` from whichever thread publishes. It used to be a new one
+        # for every `read` and `advance`, two per published batch, on the
+        # `tools/call` path (#2346), and `with conn:` only committed, it did not
+        # close. `close()` releases it.
+        self._conn: sqlite3.Connection | None = sqlite3.connect(self._db_path, check_same_thread=False)
+        with self._lock:
+            conn = self._shared()
+            conn.execute("PRAGMA journal_mode=WAL")
             conn.executescript(_SCHEMA)
 
-    def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self._db_path)
-        conn.execute("PRAGMA journal_mode=WAL")
-        return conn
+    def _shared(self) -> sqlite3.Connection:
+        """The one connection. Callers hold `self._lock` for as long as they use it."""
+        if self._conn is None:
+            raise sqlite3.ProgrammingError("SqliteDispatchCheckpoint is closed")
+        return self._conn
 
     def read(self) -> int:
-        with self._lock, self._connect() as conn:
-            row = conn.execute("SELECT position FROM dispatch_checkpoint WHERE id = 0").fetchone()
-            return int(row[0]) if row else 0
+        # Outside any transaction and read to the end, so the connection keeps
+        # no snapshot and sees what another process advanced in the meantime.
+        with self._lock:
+            rows = self._shared().execute("SELECT position FROM dispatch_checkpoint WHERE id = 0").fetchall()
+            return int(rows[0][0]) if rows else 0
 
     def advance(self, position: int) -> None:
         # `MAX(excluded, existing)` in one statement rather than read-then-write:
         # two processes advancing concurrently must not let the slower one move
         # the mark backwards over delivery the faster one already recorded.
-        with self._lock, self._connect() as conn:
-            conn.execute(
-                """
-                INSERT INTO dispatch_checkpoint (id, position) VALUES (0, ?)
-                ON CONFLICT(id) DO UPDATE SET position = MAX(position, excluded.position)
-                """,
-                (position,),
-            )
-            conn.commit()
+        with self._lock:
+            conn = self._shared()
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO dispatch_checkpoint (id, position) VALUES (0, ?)
+                    ON CONFLICT(id) DO UPDATE SET position = MAX(position, excluded.position)
+                    """,
+                    (position,),
+                )
+                conn.commit()
+            finally:
+                # The connection outlives this call: a transaction left open by
+                # a failed commit would hold the database's write lock.
+                if conn.in_transaction:
+                    conn.rollback()
+
+    def close(self) -> None:
+        """Close the connection. Idempotent; a later `read` or `advance` raises `ProgrammingError`."""
+        with self._lock:
+            conn, self._conn = self._conn, None
+            if conn is not None:
+                conn.close()

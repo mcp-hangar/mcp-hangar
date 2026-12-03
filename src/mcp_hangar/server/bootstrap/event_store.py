@@ -12,6 +12,7 @@ from ...observability.health import (
     set_event_store_durability_status,
 )
 from .components import create_persistent_event_store
+from .composition import close_at_shutdown
 
 if TYPE_CHECKING:
     from ...bootstrap.runtime import Runtime
@@ -214,8 +215,10 @@ def _install_from_backend(runtime: Any, backend: Any, name: str) -> None:
     silently given a volatile store.
     """
     event_store = backend.event_store()
+    checkpoint = backend.dispatch_checkpoint()
     runtime.event_bus.set_event_store(event_store)
-    runtime.event_bus.set_dispatch_checkpoint(backend.dispatch_checkpoint())
+    runtime.event_bus.set_dispatch_checkpoint(checkpoint)
+    _close_sqlite_at_shutdown(event_store, checkpoint)
     logger.info("event_store_initialized", driver=name, source="persistence_backend")
     set_event_store_durability_status(
         EventStoreDurabilityStatus(
@@ -251,10 +254,27 @@ def _install_dispatch_checkpoint(runtime: Any, event_store: Any, event_store_con
     checkpoint: IDispatchCheckpoint
     if isinstance(event_store, SQLiteEventStore):
         checkpoint = SqliteDispatchCheckpoint(event_store_config.get("path", "data/events.db"))
+        _close_sqlite_at_shutdown(event_store, checkpoint)
     else:
         checkpoint = InMemoryDispatchCheckpoint()
 
     runtime.event_bus.set_dispatch_checkpoint(checkpoint)
+
+
+def _close_sqlite_at_shutdown(event_store: Any, checkpoint: Any) -> None:
+    """Have shutdown close a SQLite store and checkpoint, which each hold one connection for life (#2346).
+
+    Nothing else closes them, on either path: shutdown does not close the
+    persistence backend. Only the SQLite adapters are registered, so the
+    PostgreSQL ones shut down as they did.
+    """
+    from ...infrastructure.persistence import SqliteDispatchCheckpoint
+    from ...infrastructure.persistence.sqlite_event_store import SQLiteEventStore
+
+    if isinstance(event_store, SQLiteEventStore):
+        close_at_shutdown(event_store.close)
+    if isinstance(checkpoint, SqliteDispatchCheckpoint):
+        close_at_shutdown(checkpoint.close)
 
 
 def recover_undelivered_events(runtime: Any) -> int:
