@@ -59,11 +59,14 @@ class SQLiteEventStore(IEventStore):
         self._lock = threading.Lock()
         self._is_memory = self._db_path == ":memory:"
 
-        # For in-memory database, keep a persistent connection
-        # (each new connection to :memory: creates a NEW database)
-        self._persistent_conn: sqlite3.Connection | None = None
-        if self._is_memory:
-            self._persistent_conn = self._create_connection()
+        # One connection for the store's whole life, shared by every thread
+        # under `self._lock`. `:memory:` needs it: each new connection to
+        # `:memory:` is a new, empty database. A file store used to open one per
+        # operation, four per published batch with the dispatch checkpoint, on
+        # the `tools/call` path (#2346). Per-thread connections would not stop
+        # that while a call runs on a thread of its own, so it is one shared
+        # connection, as for `:memory:`. `close()` releases it.
+        self._persistent_conn: sqlite3.Connection | None = self._create_connection()
 
         self._init_schema()
 
@@ -85,7 +88,7 @@ class SQLiteEventStore(IEventStore):
     def _init_schema(self) -> None:
         """Initialize database schema, under the lock like every other use of the shared connection."""
         with self._lock:
-            conn = self._connect()
+            conn = self._shared()
             try:
                 conn.executescript(
                     """
@@ -127,18 +130,45 @@ class SQLiteEventStore(IEventStore):
             """
                 )
             finally:
-                if not self._is_memory:
-                    conn.close()
+                self._end_transaction(conn)
+
+    def _shared(self) -> sqlite3.Connection:
+        """The store's one connection. Callers hold `self._lock` for as long as they use it."""
+        if self._persistent_conn is None:
+            raise sqlite3.ProgrammingError("SQLiteEventStore is closed")
+        return self._persistent_conn
+
+    @staticmethod
+    def _end_transaction(conn: sqlite3.Connection) -> None:
+        """Roll back whatever a write left open, before the lock is released.
+
+        A connection of its own was closed after each write, which rolled back
+        anything an escaping exception left behind. The shared connection lives
+        on, and an open transaction on it would keep SQLite's write lock: every
+        later append from any thread or process would wait it out and then fail
+        with `database is locked`. `BaseException` counts too, which is why
+        this runs in `finally` rather than in the `except` clauses.
+        """
+        if conn.in_transaction:
+            conn.rollback()
 
     def _connect(self) -> sqlite3.Connection:
-        """Get database connection.
+        """A connection for a caller outside the store's own operations, such as a test reading rows.
 
-        For in-memory databases, returns the persistent connection.
-        For file-based databases, creates a new connection.
+        For `:memory:` it is the shared one, the only way to that database. For
+        a file it is a new connection, which the caller closes. The store's own
+        operations use `_shared()` under `self._lock` instead.
         """
-        if self._is_memory and self._persistent_conn:
-            return self._persistent_conn
+        if self._is_memory:
+            return self._shared()
         return self._create_connection()
+
+    def close(self) -> None:
+        """Close the store's connection. Idempotent; any later operation raises `ProgrammingError`."""
+        with self._lock:
+            conn, self._persistent_conn = self._persistent_conn, None
+            if conn is not None:
+                conn.close()
 
     def _query(self, sql: str, params: tuple[Any, ...] = ()) -> list[sqlite3.Row]:
         """Run one read and return every row it produced.
@@ -161,18 +191,13 @@ class SQLiteEventStore(IEventStore):
         cursor would be read after the lock was released, which is the same
         unserialized use one step later.
 
-        A file-backed store opens a connection per call, which no other thread
-        touches, so it needs no lock.
+        A file-backed store shares its one connection the same way (#2346), so
+        the same holds there. A read runs outside any transaction and ends with
+        `fetchall`, so the connection keeps no snapshot between reads and sees
+        what another process committed in the meantime.
         """
-        if self._persistent_conn is not None:
-            with self._lock:
-                return self._persistent_conn.execute(sql, params).fetchall()
-
-        conn = self._create_connection()
-        try:
-            return conn.execute(sql, params).fetchall()
-        finally:
-            conn.close()
+        with self._lock:
+            return self._shared().execute(sql, params).fetchall()
 
     def append(
         self,
@@ -220,7 +245,7 @@ class SQLiteEventStore(IEventStore):
         just read is the one to write after.
         """
         with self._lock:
-            conn = self._connect()
+            conn = self._shared()
             try:
                 conn.execute("BEGIN IMMEDIATE")
                 cursor = conn.cursor()
@@ -293,8 +318,7 @@ class SQLiteEventStore(IEventStore):
                 )
                 raise
             finally:
-                if not self._is_memory:
-                    conn.close()
+                self._end_transaction(conn)
 
     def read_stream(
         self,
@@ -435,7 +459,7 @@ class SQLiteEventStore(IEventStore):
             state: Serialized aggregate state (must be JSON-serializable).
         """
         with self._lock:
-            conn = self._connect()
+            conn = self._shared()
             try:
                 timestamp = datetime.now(UTC).isoformat()
                 conn.execute(
@@ -457,8 +481,7 @@ class SQLiteEventStore(IEventStore):
                 logger.error("snapshot_save_failed", stream_id=stream_id, error=str(e))
                 raise
             finally:
-                if not self._is_memory:
-                    conn.close()
+                self._end_transaction(conn)
 
     def load_snapshot(
         self,
@@ -502,7 +525,7 @@ class SQLiteEventStore(IEventStore):
         snapshot_version: int = snapshot["version"]
 
         with self._lock:
-            conn = self._connect()
+            conn = self._shared()
             try:
                 cursor = conn.execute(
                     "DELETE FROM events WHERE stream_id = ? AND stream_version <= ?",
@@ -515,8 +538,7 @@ class SQLiteEventStore(IEventStore):
                 logger.error("compact_stream_failed", stream_id=stream_id, error=str(e))
                 raise
             finally:
-                if not self._is_memory:
-                    conn.close()
+                self._end_transaction(conn)
 
         from mcp_hangar.metrics import record_events_compacted
 
