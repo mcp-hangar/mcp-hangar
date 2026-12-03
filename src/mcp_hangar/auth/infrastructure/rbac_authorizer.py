@@ -4,6 +4,7 @@ Provides authorizer and in-memory role store for role-based access control.
 """
 
 import threading
+from collections.abc import Iterable
 from typing import Any
 
 import structlog
@@ -51,49 +52,21 @@ class RBACAuthorizer(IAuthorizer):
             AuthorizationResult with allowed status and reason.
         """
         principal = request.principal
+        bindings = [] if principal.is_system() else self._collect_roles(principal)
+        result = self._decide(principal, bindings, request.resource_type, request.action, request.resource_id)
 
-        # System principal has full access
-        if principal.is_system():
+        if result.allowed:
             logger.debug(
-                "authorization_granted_system",
+                "authorization_granted_system" if principal.is_system() else "authorization_granted",
+                principal_id=principal.id.value,
+                role=result.matched_role,
+                grant_scope=result.grant_scope,
                 action=request.action,
                 resource_type=request.resource_type,
                 resource_id=request.resource_id,
             )
-            return AuthorizationResult.allow(reason="system_principal", scope="global")
+            return result
 
-        # (scope, role) bindings, global first: a permission held both
-        # fleet-wide and within the tenant is reported at the wider scope.
-        bindings = self._collect_roles(principal)
-
-        for scope, role in bindings:
-            if role.has_permission(request.resource_type, request.action, request.resource_id):
-                # Find the specific permission that matched (for audit)
-                matched_permission = self._find_matching_permission(
-                    role, request.resource_type, request.action, request.resource_id
-                )
-
-                logger.debug(
-                    "authorization_granted",
-                    principal_id=principal.id.value,
-                    role=role.name,
-                    grant_scope=scope,
-                    action=request.action,
-                    resource_type=request.resource_type,
-                    resource_id=request.resource_id,
-                )
-
-                # The scope travels with the decision. A tenant binding is a
-                # grant within that tenant, and only the caller knows whether
-                # what it guards is tenant data or the whole fleet.
-                return AuthorizationResult.allow(
-                    reason=f"granted_by_role:{role.name}",
-                    permission=matched_permission,
-                    role=role.name,
-                    scope=scope,
-                )
-
-        # No matching permission found
         logger.warning(
             "authorization_denied",
             principal_id=principal.id.value,
@@ -102,7 +75,58 @@ class RBACAuthorizer(IAuthorizer):
             resource_id=request.resource_id,
             roles_checked=[role.name for _scope, role in bindings],
         )
+        return result
 
+    def decide_quietly(
+        self,
+        principal: Principal,
+        permissions: Iterable[tuple[str, str]],
+        resource_id: str,
+    ) -> dict[tuple[str, str], AuthorizationResult]:
+        """What :meth:`authorize` would answer for each ``(resource_type, action)``, recording nothing.
+
+        For a question that is not an access attempt: which of these may the
+        principal do (the management tools a caller is shown, #2345). The roles
+        are collected once rather than once per permission, and nothing is
+        logged, because a permission the caller lacks is the expected answer
+        here, not a refusal. Each answer comes from the same decision step
+        :meth:`authorize` takes, scope included, so the two cannot disagree.
+        """
+        bindings = [] if principal.is_system() else self._collect_roles(principal)
+        return {
+            (resource_type, action): self._decide(principal, bindings, resource_type, action, resource_id)
+            for resource_type, action in permissions
+        }
+
+    def _decide(
+        self,
+        principal: Principal,
+        bindings: list[tuple[str, Role]],
+        resource_type: str,
+        action: str,
+        resource_id: str,
+    ) -> AuthorizationResult:
+        """The decision on *bindings*, side-effect free.
+
+        The system principal is allowed everything, fleet-wide. Otherwise the
+        first binding whose role holds the permission decides, and bindings come
+        global first, so a permission held both fleet-wide and within the tenant
+        is reported at the wider scope.
+        """
+        if principal.is_system():
+            return AuthorizationResult.allow(reason="system_principal", scope="global")
+
+        for scope, role in bindings:
+            if role.has_permission(resource_type, action, resource_id):
+                # The scope travels with the decision. A tenant binding is a
+                # grant within that tenant, and only the caller knows whether
+                # what it guards is tenant data or the whole fleet.
+                return AuthorizationResult.allow(
+                    reason=f"granted_by_role:{role.name}",
+                    permission=self._find_matching_permission(role, resource_type, action, resource_id),
+                    role=role.name,
+                    scope=scope,
+                )
         return AuthorizationResult.deny(reason="no_matching_permission")
 
     def role_bindings(self, principal: Principal) -> list[tuple[str, Role]]:

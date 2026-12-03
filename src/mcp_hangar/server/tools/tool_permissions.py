@@ -245,6 +245,8 @@ def management_tools_for(mcp_ctx: Any) -> frozenset[str]:
     The set is exactly what :func:`authorize_tool` would permit, so the list and
     the invoke agree by construction rather than by two rules kept in step. A
     tool shown here is callable; a tool not shown is refused if called anyway.
+    Showing is not calling, so the answer is taken without recording a refusal
+    for every tool the caller lacks (#2345); see :func:`_decide_quietly`.
 
     **Stricter than :func:`authorize_tool` in one respect**, deliberately: that
     function allows everything when auth is off, which is the backward-compatible
@@ -293,24 +295,72 @@ def management_tools_for(mcp_ctx: Any) -> frozenset[str]:
 
     # Any authenticated caller sees the self-scoped tools, whatever its grants.
     permitted: set[str] = set(SELF_SCOPED_TOOLS)
-    for tool_name, (resource_type, action) in TOOL_PERMISSIONS.items():
-        if tool_name in INVOKE_PATH_TOOLS:
-            continue
-        try:
-            decision = authz.authorize(
-                principal=principal,
-                action=action,
-                resource_type=resource_type,
-                resource_id="*",
-            )
-        except Exception:  # noqa: BLE001 -- a denial is the normal answer here, not an error
-            continue
+    candidates = {name: needed for name, needed in TOOL_PERMISSIONS.items() if name not in INVOKE_PATH_TOOLS}
+    decisions = _decide_quietly(authz, principal, set(candidates.values()))
+    for tool_name, (resource_type, action) in candidates.items():
+        if decisions is not None:
+            decision = decisions[(resource_type, action)]
+            if not decision.allowed:
+                continue
+        else:
+            try:
+                decision = authz.authorize(
+                    principal=principal,
+                    action=action,
+                    resource_type=resource_type,
+                    resource_id="*",
+                )
+            except Exception:  # noqa: BLE001 -- a denial is the normal answer here, not an error
+                continue
         if GrantScope.of(decision).confined:
             # Same rule as authorize_tool: a management tool acts on the whole
             # fleet, so a grant held within one tenant does not show it.
             continue
         permitted.add(tool_name)
     return frozenset(permitted)
+
+
+def _decide_quietly(authz: Any, principal: Any, permissions: set[tuple[str, str]]) -> dict[tuple[str, str], Any] | None:
+    """The authorizer's answers for *permissions* without recording a refusal, or None (#2345).
+
+    Showing a caller the tools it may call is not an attempt to call them, so a
+    permission it lacks must not log ``authorization_denied`` or publish
+    ``AuthorizationDenied`` (nor an allow publish ``AuthorizationGranted``).
+    The answers come from the RBAC authorizer's own decision step, roles looked
+    up once, so they are the ones :func:`authorize_tool` gets.
+
+    None when that would not be the whole answer: with an OPA policy configured
+    the verdict is not RBAC's alone (OPA may refuse more or admit more), and any
+    other authorizer is unknown here. The caller then asks ``authorize`` per tool,
+    as before, so the list and the call still agree.
+    """
+    from ...auth.infrastructure.opa_authorizer import CombinedAuthorizer
+    from ...auth.infrastructure.rbac_authorizer import RBACAuthorizer
+
+    authorizer = getattr(authz, "authorizer", None)
+    if isinstance(authorizer, CombinedAuthorizer) and authorizer.opa_effect is None:
+        authorizer = authorizer.rbac
+    if not isinstance(authorizer, RBACAuthorizer):
+        return None
+    return authorizer.decide_quietly(principal, permissions, resource_id="*")
+
+
+def record_unshown_management_call(tool_name: str, mcp_ctx: Any) -> None:
+    """Decide a call of a management tool the caller was not shown, as a call (#2345).
+
+    The front door answers such a call as an unknown name and never dispatches
+    it, so it never reaches the tool's guard. The listing used to leave a denial
+    for every tool on every probe; it no longer does. So the attempt is decided
+    here by :func:`authorize_tool`, which logs and publishes exactly what a
+    refused call of the registered tool does, once. The caller's answer does not
+    change: this records, it does not dispatch.
+    """
+    if tool_name not in TOOL_PERMISSIONS or tool_name in INVOKE_PATH_TOOLS:
+        return
+    try:
+        authorize_tool(tool_name, mcp_ctx)
+    except ToolAccessNotAuthorizedError:
+        pass
 
 
 class ToolAccessNotAuthorizedError(PermissionError, SdkToolError):
