@@ -237,6 +237,10 @@ def setup_logging(
         structlog.stdlib.PositionalArgumentsFormatter(),
         structlog.processors.TimeStamper(fmt="iso"),
         structlog.processors.StackInfoRenderer(),
+        # The traceback into `exception`, as text, before redaction: rendered
+        # later, it would bypass both redaction processors, and JSON had no
+        # traceback at all (#2353). It is cut at the field limit like `stack`.
+        structlog.processors.format_exc_info,
         _add_service_context,
         _add_trace_context,
         _sanitize_sensitive_data,
@@ -248,6 +252,7 @@ def setup_logging(
 
     if development:
         # Colored, readable output for development
+        # The traceback arrives as the redacted `exception` string, printed as is.
         renderer: Processor = structlog.dev.ConsoleRenderer(
             colors=True,
             exception_formatter=structlog.dev.plain_traceback,
