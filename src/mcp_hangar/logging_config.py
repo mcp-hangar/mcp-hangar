@@ -261,9 +261,15 @@ def setup_logging(
         # JSON output for production
         renderer = structlog.processors.JSONRenderer()
 
-    # Configure structlog
+    # Configure structlog. filter_by_level drops a call below its stdlib logger's
+    # effective level first, so a record that will not be written never pays for
+    # redaction (#2344). It reads the level per call, so a later setLevel applies.
+    # It drops only what stdlib would drop anyway: every written record still runs
+    # the whole chain. Not in foreign_pre_chain: a stdlib record there already
+    # passed the level check, and its logger argument is None there.
     structlog.configure(
-        processors=list(shared_processors)
+        processors=[structlog.stdlib.filter_by_level]
+        + list(shared_processors)
         + [
             structlog.stdlib.ProcessorFormatter.wrap_for_formatter,
         ],
