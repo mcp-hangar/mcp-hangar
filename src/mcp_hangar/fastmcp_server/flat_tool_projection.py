@@ -1242,7 +1242,7 @@ def register_flat_tool_handlers(mcp: FastMCP) -> None:
         # imports this module back. At module scope that makes this module
         # impossible to import first in a fresh interpreter (#894).
         from ..server.tools.batch import CallSpec, ClientRequest, configured_executor, run_until_caller_gone
-        from ..server.tools.tool_permissions import management_tools_for
+        from ..server.tools.tool_permissions import management_tools_for, record_unshown_management_call
         from .flat_call_tasks import govern_flat_call
 
         identity = get_identity_context()
@@ -1290,6 +1290,9 @@ def register_flat_tool_handlers(mcp: FastMCP) -> None:
                 # wrapper reads the principal from; without it the tool would be
                 # refused as anonymous.
                 return await mcp.call_tool(name, arguments or {}, context=mcp_ctx)
+            # A management tool this caller is not shown is still an access
+            # attempt: decided and recorded once, then answered as unknown (#2345).
+            record_unshown_management_call(name, mcp_ctx)
             # Unknown flat name → -32601, carrying a staleness reason only when
             # this caller's last listing served the name (#1368).
             raise _not_found_error(name)
