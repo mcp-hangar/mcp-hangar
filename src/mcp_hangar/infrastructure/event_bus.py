@@ -10,7 +10,7 @@ from typing import Any, Final
 
 from mcp_hangar.domain.contracts.dispatch_checkpoint import IDispatchCheckpoint
 from mcp_hangar.domain.contracts.event_bus import HandlerKind, IEventBus
-from mcp_hangar.domain.contracts.event_store import ConcurrencyError, IEventStore, NullEventStore
+from mcp_hangar.domain.contracts.event_store import AppendResult, ConcurrencyError, IEventStore, NullEventStore
 from mcp_hangar.domain.contracts.hook_subscriber import IHookSubscriber
 from mcp_hangar.domain.events import DomainEvent
 from mcp_hangar.domain.value_objects.hook import Hook, HookPhase
@@ -32,6 +32,9 @@ logger = get_logger(__name__)
 #: a ConcurrencyError on its second write to the same aggregate.
 APPEND_AT_END: Final = -2
 
+#: How many events one startup sweep delivers.
+_SWEEP_LIMIT: Final = 10_000
+
 
 class EventHandler:
     """Base class for event handlers."""
@@ -39,6 +42,27 @@ class EventHandler:
     def handle(self, event: DomainEvent) -> None:
         """Handle a domain event."""
         raise NotImplementedError
+
+
+def _reports_positions(store: IEventStore) -> bool:
+    """Whether the store's `append_with_positions` is the one that goes with its appends.
+
+    A subclass that overrides `append` or `append_at_end` and not
+    `append_with_positions` (a test double that fails its appends, a store
+    that adds a step to every write) would be bypassed if the bus called the
+    inherited method. It gets `append` and `append_at_end`, as before, and
+    the tail re-read for the mark.
+    """
+
+    def owner(name: str) -> type | None:
+        return next((cls for cls in type(store).__mro__ if name in vars(cls)), None)
+
+    with_positions = owner("append_with_positions")
+    if with_positions is None:
+        return False
+    return all(
+        (own := owner(name)) is not None and issubclass(with_positions, own) for name in ("append", "append_at_end")
+    )
 
 
 class EventBus(IEventBus):
@@ -74,6 +98,22 @@ class EventBus(IEventBus):
         self._lock = TrackedLock(LockLevel.EVENT_BUS, "EventBus", reentrant=False)
         self._event_store = event_store or NullEventStore()
         self._dispatch_checkpoint = dispatch_checkpoint
+        # The batches this process is appending or delivering, which the
+        # dispatch mark must not pass (#2357). A leaf lock: nothing is called
+        # while it is held. `_appending` maps a batch to the highest position
+        # known when it started, which its own positions will be above;
+        # `_delivering` maps a batch to its lowest position.
+        self._in_flight_lock = threading.Lock()
+        self._next_batch = 0
+        self._appending: dict[int, int] = {}
+        self._delivering: dict[int, int] = {}
+        self._highest_known = 0
+        self._delivered_to = 0
+        # A previous run's undelivered rows, found before this bus's first
+        # append, cap the mark until the startup sweep has delivered them.
+        self._leftovers_lock = threading.Lock()
+        self._leftovers_checked = False
+        self._sweep_hold: int | None = None
         self._hook_subscribers: list[IHookSubscriber] = []
         self._hook_sequence: int = 0
 
@@ -89,6 +129,7 @@ class EventBus(IEventBus):
             event_store: Event store implementation.
         """
         self._event_store = event_store
+        self._leftovers_checked = False
         logger.info("event_store_configured", store_type=type(event_store).__name__)
 
     def set_dispatch_checkpoint(self, checkpoint: IDispatchCheckpoint) -> None:
@@ -98,6 +139,7 @@ class EventBus(IEventBus):
             checkpoint: Durability-matched checkpoint for this bus's store.
         """
         self._dispatch_checkpoint = checkpoint
+        self._leftovers_checked = False
         logger.info("dispatch_checkpoint_configured", checkpoint_type=type(checkpoint).__name__)
 
     def subscribe(
@@ -478,6 +520,13 @@ class EventBus(IEventBus):
             return expected_version
 
         at_end = expected_version == APPEND_AT_END
+        # Registered before the append, so a batch that is slow to append is
+        # already holding the mark back when a later one finishes first.
+        batch = None
+        if self._tracks_dispatch():
+            self._hold_for_leftovers()
+            batch = self._begin_batch()
+        positions: tuple[int, ...] | None = None
         tracer = get_tracer(__name__)
         with tracer.start_as_current_span("event_store.append") as store_span:
             store_span.set_attribute("event_store.stream_id", stream_id)
@@ -500,10 +549,12 @@ class EventBus(IEventBus):
                     # worker, another replica) made the append fail with
                     # ConcurrencyError. The batch was then neither stored nor
                     # delivered.
-                    new_version = self._event_store.append_at_end(stream_id, events)
+                    result = self._append(stream_id, events, None, batch is not None)
                 else:
-                    new_version = self._event_store.append(stream_id, events, expected_version)
+                    result = self._append(stream_id, events, expected_version, batch is not None)
+                new_version, positions = result.version, result.positions
             except ConcurrencyError as e:
+                self._end_append(batch, None)
                 if not at_end:
                     # A genuine conflict is the caller's business, not something to
                     # paper over: someone else wrote where this caller expected to.
@@ -515,8 +566,10 @@ class EventBus(IEventBus):
                 # is delivered like one.
                 self._append_failed(stream_id, events, store_span, e)
             except Exception as e:  # noqa: BLE001 -- see `_append_failed`; the store is not allowed to take delivery down with it
+                self._end_append(batch, None)
                 self._append_failed(stream_id, events, store_span, e)
             else:
+                self._end_append(batch, positions)
                 appended = True
                 store_span.set_attribute("event_store.new_version", new_version)
                 store_span.set_attribute(EventDelivery.APPEND_OUTCOME, EventDelivery.APPENDED)
@@ -546,33 +599,120 @@ class EventBus(IEventBus):
         # append, deliver, then mark. A crash before the mark re-delivers on the
         # next sweep instead of losing the events, which is why handlers must be
         # idempotent on `event_id`.
-        self._advance_dispatch_checkpoint(len(events))
+        if batch is not None:
+            self._advance_dispatch_checkpoint(batch, positions, len(events))
 
         return new_version
 
-    def _advance_dispatch_checkpoint(self, appended: int) -> None:
+    def _tracks_dispatch(self) -> bool:
+        return self._dispatch_checkpoint is not None and self._event_store.can_replay
+
+    def _append(
+        self, stream_id: str, events: list[DomainEvent], expected_version: int | None, with_positions: bool
+    ) -> AppendResult:
+        """Append through the store; ask it where the batch went only when a dispatch mark needs to know.
+
+        `expected_version` None appends at the end.
+        """
+        if with_positions and _reports_positions(self._event_store):
+            return self._event_store.append_with_positions(stream_id, events, expected_version)
+        if expected_version is None:
+            return AppendResult(self._event_store.append_at_end(stream_id, events))
+        return AppendResult(self._event_store.append(stream_id, events, expected_version))
+
+    def _hold_for_leftovers(self) -> None:
+        """Before this bus's first append, hold the mark where it is if the log already runs past it.
+
+        Rows above the stored mark at that point were appended by a previous
+        run and never delivered; they are the startup sweep's to deliver. They
+        belong to no batch here, so without the hold the first publish would
+        carry the mark over them and a sweep that ran after it would skip them.
+        `dispatch_pending` lifts the hold. If the log cannot be read, the hold
+        is at 0: the mark stays put rather than guess.
+        """
+        if self._leftovers_checked or self._dispatch_checkpoint is None:
+            return
+        with self._leftovers_lock:
+            if self._leftovers_checked:
+                return
+            try:
+                stored = self._dispatch_checkpoint.read()
+                ahead = next(iter(self._event_store.read_all(from_position=stored, limit=1)), None) is not None
+                hold = stored if ahead else None
+            except Exception as e:  # noqa: BLE001 -- fault-barrier: publishing must not fail on a check for leftovers
+                logger.warning("dispatch_leftover_check_failed", error=str(e))
+                hold = 0
+            with self._in_flight_lock:
+                self._sweep_hold = hold
+            self._leftovers_checked = True
+
+    def _begin_batch(self) -> int:
+        """Register a batch about to be appended. Its positions will be above every position known now."""
+        with self._in_flight_lock:
+            self._next_batch += 1
+            self._appending[self._next_batch] = self._highest_known
+            return self._next_batch
+
+    def _end_append(self, batch: int | None, positions: tuple[int, ...] | None) -> None:
+        """The append returned. A batch with positions is now being delivered; one without holds nothing back."""
+        if batch is None:
+            return
+        with self._in_flight_lock:
+            self._appending.pop(batch, None)
+            if positions:
+                self._delivering[batch] = min(positions)
+                self._highest_known = max(self._highest_known, max(positions))
+
+    def _delivered(self, batch: int, positions: tuple[int, ...]) -> int:
+        """Record a batch as delivered and return how far the mark may now go.
+
+        Up to the highest position this process has delivered, but never as
+        far as a batch still in flight: not past one being delivered, and not
+        past the highest position known when one still being appended started.
+        """
+        with self._in_flight_lock:
+            self._delivering.pop(batch, None)
+            self._delivered_to = max(self._delivered_to, max(positions))
+            mark = self._delivered_to
+            for floor in self._appending.values():
+                mark = min(mark, floor)
+            for lowest in self._delivering.values():
+                mark = min(mark, lowest - 1)
+            if self._sweep_hold is not None:
+                mark = min(mark, self._sweep_hold)
+            return mark
+
+    def _advance_dispatch_checkpoint(self, batch: int, positions: tuple[int, ...] | None, appended: int) -> None:
         """Move the delivery high-water mark past the events just handed over.
 
-        The positions come from re-reading the tail rather than from `append`,
-        which returns a stream version and knows nothing about global order.
+        The positions come from the append itself (#2357). The mark goes to the
+        highest position this process has delivered, held below any batch it
+        still has in flight. Two consequences, stated rather than discovered.
+        Under sustained publishing the mark trails the head until publishing
+        pauses, so a crash re-delivers a little more than it strictly must,
+        which at-least-once allows. And a publisher that dies mid-delivery
+        keeps its batch in flight, so the mark stays below it for the rest of
+        the run and the next start's sweep delivers it, along with everything
+        after it, instead of skipping it. The bookkeeping is this process's
+        only, as the sweep is (see `IDispatchCheckpoint`).
 
-        Concurrency, stated rather than discovered: two threads appending at
-        once may each read the other's rows here, so the mark can move past
-        events a *different* thread is still delivering. That thread delivers
-        them itself, so nothing is missed in the normal case; the exposure is
-        narrow and real -- if that other thread dies mid-delivery, its events
-        sit below a mark that says they were handled. Closing it needs delivery
-        serialized under a lock held across handler calls, which is what
-        `publish` deliberately avoids to keep handlers off the bus lock. The
-        sweep is a recovery mechanism, not a distributed-log guarantee.
+        A store that cannot say where it wrote (`positions` is None) gets what
+        every store used to get: the positions are found by re-reading the
+        tail after the mark. That is right for one publisher at a time; two
+        that read the same mark take the same rows and leave it behind.
         """
-        if self._dispatch_checkpoint is None or not self._event_store.can_replay:
+        if self._dispatch_checkpoint is None:
             return
         try:
-            start = self._dispatch_checkpoint.read()
-            positions = [pos for pos, _, _ in self._event_store.read_all(from_position=start, limit=appended)]
             if positions:
-                self._dispatch_checkpoint.advance(max(positions))
+                mark = self._delivered(batch, positions)
+                if mark > 0:
+                    self._dispatch_checkpoint.advance(mark)
+                return
+            start = self._dispatch_checkpoint.read()
+            found = [pos for pos, _, _ in self._event_store.read_all(from_position=start, limit=appended)]
+            if found:
+                self._dispatch_checkpoint.advance(max(found))
         except Exception as e:  # noqa: BLE001 -- fault-barrier: a checkpoint failure must not undo a delivered publish
             # Leaving the mark behind costs a re-delivery on the next sweep.
             # Raising here would fail a publish whose handlers have already run.
@@ -599,7 +739,7 @@ class EventBus(IEventBus):
 
         start = self._dispatch_checkpoint.read()
         delivered = 0
-        for position, _stream_id, event in self._event_store.read_all(from_position=start, limit=10_000):
+        for position, _stream_id, event in self._event_store.read_all(from_position=start, limit=_SWEEP_LIMIT):
             # `_deliver`, emphatically not `publish`: these events came *out* of
             # the store. Publishing them would append them again, so every
             # restart would rewrite its own tail into the log and the history
@@ -607,6 +747,13 @@ class EventBus(IEventBus):
             self._deliver(event, mode=EventDelivery.RECOVERED)
             self._dispatch_checkpoint.advance(position)
             delivered += 1
+
+        if delivered < _SWEEP_LIMIT:
+            # The sweep reached the head, so nothing left behind by an earlier
+            # run is below the mark any more, and nothing need be checked for.
+            with self._in_flight_lock:
+                self._sweep_hold = None
+            self._leftovers_checked = True
 
         if delivered:
             logger.warning(

@@ -12,7 +12,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, ClassVar
 
-from mcp_hangar.domain.contracts.event_store import ConcurrencyError, IEventStore
+from mcp_hangar.domain.contracts.event_store import AppendResult, ConcurrencyError, IEventStore
 from mcp_hangar.domain.events import DomainEvent
 from mcp_hangar.domain.exceptions import CompactionError
 from mcp_hangar.infrastructure.persistence.event_serializer import EventSerializer
@@ -220,7 +220,7 @@ class SQLiteEventStore(IEventStore):
         """
         if not events:
             return expected_version
-        return self._append(stream_id, events, expected_version)
+        return self._append(stream_id, events, expected_version).version
 
     def append_at_end(self, stream_id: str, events: list[DomainEvent]) -> int:
         """Append after whatever the stream holds, reading its version inside the write.
@@ -232,9 +232,21 @@ class SQLiteEventStore(IEventStore):
         """
         if not events:
             return self.get_stream_version(stream_id)
-        return self._append(stream_id, events, None)
+        return self._append(stream_id, events, None).version
 
-    def _append(self, stream_id: str, events: list[DomainEvent], expected_version: int | None) -> int:
+    def append_with_positions(
+        self,
+        stream_id: str,
+        events: list[DomainEvent],
+        expected_version: int | None,
+    ) -> AppendResult:
+        """Append as `append` or `append_at_end` does, and return the `global_position` of each row written."""
+        if not events:
+            version = self.get_stream_version(stream_id) if expected_version is None else expected_version
+            return AppendResult(version, ())
+        return self._append(stream_id, events, expected_version)
+
+    def _append(self, stream_id: str, events: list[DomainEvent], expected_version: int | None) -> AppendResult:
         """Read the stream's version, check it if one was claimed, and write, all in one transaction.
 
         `BEGIN IMMEDIATE` takes SQLite's write lock before the version is read.
@@ -262,8 +274,10 @@ class SQLiteEventStore(IEventStore):
                 if expected_version is not None and current_version != expected_version:
                     raise ConcurrencyError(stream_id, expected_version, current_version)
 
-                # Append events
+                # Append events. `global_position` is the rowid, so `lastrowid`
+                # is the position each row took.
                 new_version = current_version
+                positions: list[int] = []
                 for event in events:
                     new_version += 1
                     event_type, data = self._serializer.serialize(event)
@@ -276,6 +290,9 @@ class SQLiteEventStore(IEventStore):
                         """,
                         (stream_id, new_version, event_type, data, timestamp),
                     )
+                    if cursor.lastrowid is None:  # pragma: no cover -- an INSERT always sets it
+                        raise sqlite3.DatabaseError("INSERT INTO events reported no rowid")
+                    positions.append(cursor.lastrowid)
 
                 # Update or insert stream version
                 if current_version == -1:
@@ -304,7 +321,7 @@ class SQLiteEventStore(IEventStore):
                     new_version=new_version,
                 )
 
-                return new_version
+                return AppendResult(new_version, tuple(positions))
 
             except ConcurrencyError:
                 conn.rollback()

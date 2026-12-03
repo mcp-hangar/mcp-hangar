@@ -49,7 +49,7 @@ from collections.abc import Iterator
 from datetime import UTC, datetime
 from typing import Any
 
-from mcp_hangar.domain.contracts.event_store import ConcurrencyError, IEventStore, TailCursor
+from mcp_hangar.domain.contracts.event_store import AppendResult, ConcurrencyError, IEventStore, TailCursor
 from mcp_hangar.domain.events import DomainEvent
 from mcp_hangar.domain.exceptions import CompactionError
 from mcp_hangar.infrastructure.persistence.database_common import IConnectionFactory, postgres_ddl
@@ -205,7 +205,30 @@ class PostgresEventStore(IEventStore):
         """
         if not events:
             return expected_version
+        return self._append_checked(stream_id, events, expected_version).version
 
+    def append_with_positions(
+        self,
+        stream_id: str,
+        events: list[DomainEvent],
+        expected_version: int | None,
+    ) -> AppendResult:
+        """Append as `append` or `append_at_end` does, and return the `global_position` of each row written.
+
+        The positions come from `RETURNING` on the inserts themselves. They are
+        allocated, not committed, in order: another transaction can hold a lower
+        one and commit later, which the bus allows for by registering a batch
+        before it is appended.
+        """
+        if not events:
+            version = self.get_stream_version(stream_id) if expected_version is None else expected_version
+            return AppendResult(version, ())
+        if expected_version is None:
+            return self._append_at_end(stream_id, events)
+        return self._append_checked(stream_id, events, expected_version)
+
+    def _append_checked(self, stream_id: str, events: list[DomainEvent], expected_version: int) -> AppendResult:
+        """`append` for a non-empty batch."""
         new_version = expected_version + len(events)
         timestamp = datetime.now(UTC).isoformat()
 
@@ -246,7 +269,7 @@ class PostgresEventStore(IEventStore):
                         actual_version = row[0] if row else -1
                         raise ConcurrencyError(stream_id, expected_version, actual_version)
 
-                    self._insert_events(cur, stream_id, events, expected_version, timestamp)
+                    positions = self._insert_events(cur, stream_id, events, expected_version, timestamp)
 
                 conn.commit()
 
@@ -257,7 +280,7 @@ class PostgresEventStore(IEventStore):
                     new_version=new_version,
                 )
 
-                return new_version
+                return AppendResult(new_version, positions)
 
             except ConcurrencyError:
                 conn.rollback()
@@ -289,7 +312,10 @@ class PostgresEventStore(IEventStore):
         """
         if not events:
             return self.get_stream_version(stream_id)
+        return self._append_at_end(stream_id, events).version
 
+    def _append_at_end(self, stream_id: str, events: list[DomainEvent]) -> AppendResult:
+        """`append_at_end` for a non-empty batch."""
         count = len(events)
         timestamp = datetime.now(UTC).isoformat()
 
@@ -307,7 +333,7 @@ class PostgresEventStore(IEventStore):
                         (stream_id, count - 1, timestamp, timestamp, count),
                     )
                     new_version = int(cur.fetchone()[0])
-                    self._insert_events(cur, stream_id, events, new_version - count, timestamp)
+                    positions = self._insert_events(cur, stream_id, events, new_version - count, timestamp)
                 conn.commit()
             except Exception as e:  # noqa: BLE001 -- infra-boundary: rollback and propagate on any DB error
                 conn.rollback()
@@ -324,7 +350,7 @@ class PostgresEventStore(IEventStore):
             events_count=count,
             new_version=new_version,
         )
-        return new_version
+        return AppendResult(new_version, positions)
 
     def _insert_events(
         self,
@@ -333,8 +359,13 @@ class PostgresEventStore(IEventStore):
         events: list[DomainEvent],
         after_version: int,
         timestamp: str,
-    ) -> None:
-        """Write the event rows at the versions after `after_version`, in the caller's transaction."""
+    ) -> tuple[int, ...]:
+        """Write the event rows at the versions after `after_version`, in the caller's transaction.
+
+        Returns:
+            The `global_position` each row was given, in the order of `events`.
+        """
+        positions: list[int] = []
         for offset, event in enumerate(events, start=1):
             event_type, data = self._serializer.serialize(event)
             cur.execute(
@@ -342,9 +373,12 @@ class PostgresEventStore(IEventStore):
                 INSERT INTO {self._events_table}
                 (stream_id, stream_version, event_type, data, created_at)
                 VALUES (%s, %s, %s, %s, %s)
+                RETURNING global_position
                 """,
                 (stream_id, after_version + offset, event_type, data, timestamp),
             )
+            positions.append(int(cur.fetchone()[0]))
+        return tuple(positions)
 
     def read_stream(
         self,
