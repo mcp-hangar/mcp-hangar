@@ -96,10 +96,18 @@ def retry_input(mcp_ctx: Any, low: Any) -> tuple[dict[str, Any] | None, str | No
 
     ``(None, None)`` for a call that is no retry. A retry without a state goes
     where any call goes, with its answers as sent. One with a state is refused
-    unless the boundary verified it and its envelope names this caller.
+    unless the boundary verified it and its envelope names this caller. An
+    explicit ``inputResponses`` that is not a JSON object (including ``null``,
+    which the SDK's optional model field accepts as ``None``) is refused
+    ``-32602`` before the call reaches the executor or upstream (#2356).
     """
     params = _wire_params(mcp_ctx)
-    answers = params.get("inputResponses")
+    if "inputResponses" in params:
+        answers = params["inputResponses"]
+        if not isinstance(answers, Mapping):
+            raise cast(Exception, make_mcp_error(INVALID_PARAMS, "Invalid inputResponses: expected an object"))
+    else:
+        answers = None
     state = params.get("requestState")
     if state is None:
         return ({"inputResponses": answers} if answers is not None else None), None

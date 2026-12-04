@@ -213,6 +213,18 @@ class TestTheEnvelope:
         with pytest.raises(McpError, match=relay.REFUSED):
             relay.retry_input(_ctx({"requestState": state}), sealed_low)
 
+    @pytest.mark.parametrize("bad", [None, 123, "bad", []], ids=["null", "int", "str", "list"])
+    def test_null_or_non_object_input_responses_is_refused(self, sealed_low, bad):
+        token = _as_caller(_identity())
+        try:
+            state = relay.relayed({"resultType": "input_required", "requestState": "s-1"}, _A).request_state
+            for params in ({"inputResponses": bad}, {"inputResponses": bad, "requestState": state}):
+                with pytest.raises(McpError) as exc_info:
+                    relay.retry_input(_ctx(params), sealed_low)
+                assert exc_info.value.error.code == -32602
+        finally:
+            identity_context_var.reset(token)
+
     def test_without_the_boundary_no_state_is_trusted_and_nothing_is_relayed(self):
         unsealed = SimpleNamespace(middleware=[])
         token = _as_caller(_identity())
