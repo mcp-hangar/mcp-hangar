@@ -267,3 +267,76 @@ def test_a_prompt_that_asks_for_input_is_relayed_and_its_retry_reaches_the_upstr
         text = json.loads(done["result"]["messages"][0]["content"]["text"])
         assert text == {"answers": {"q": ANSWER}, "state": STATE}
         assert jsonrpc(door.post(TENANT_B, "prompts/get", retry, extra_headers=NAMED))["error"]["message"] == REFUSED
+
+
+MALFORMED_INPUT_RESPONSES: tuple[Any, ...] = (
+    None,
+    123,
+    "not-an-object",
+    [],
+    {"q": 12345},
+    {"q": None},
+    {"q": {}},
+)
+
+
+def test_null_and_malformed_input_responses_are_refused_on_tools_call_every_time() -> None:
+    """#2356: null and malformed inputResponses get -32602 on tools/call, fresh or after round trips."""
+    with _door() as door:
+        # Fresh gateway: null inputResponses is refused -32602 without reaching the upstream.
+        fresh = jsonrpc(door.post(TENANT_A, "tools/call", {"name": TOOL, "arguments": {}, "inputResponses": None}))
+        assert fresh["error"]["code"] == -32602, fresh
+        assert len(door.upstream.received) == 0
+
+        # Complete an input-required round trip, then try null and every malformed shape.
+        sealed = _input_required(door)["requestState"]
+        assert "error" not in jsonrpc(_retry(door, TENANT_A, sealed))
+        before = len(door.upstream.received)
+
+        for bad in MALFORMED_INPUT_RESPONSES:
+            for extra in ({}, {"requestState": sealed}):
+                params = {"name": TOOL, "arguments": {}, "inputResponses": bad, **extra}
+                payload = jsonrpc(door.post(TENANT_A, "tools/call", params))
+                assert payload["error"]["code"] == -32602, (bad, extra, payload)
+
+        # Repeat null past the InvokeToolCommand burst limit (20) to prove it never reaches
+        # the executor or rate limiter and is deterministic across repeated calls.
+        for _ in range(30):
+            payload = jsonrpc(
+                door.post(TENANT_A, "tools/call", {"name": TOOL, "arguments": {}, "inputResponses": None})
+            )
+            assert payload["error"]["code"] == -32602, payload
+
+        assert len(door.upstream.received) == before
+
+
+def test_null_and_malformed_input_responses_are_refused_on_prompts_get_every_time() -> None:
+    """#2356: null and malformed inputResponses get -32602 on prompts/get, fresh or after round trips."""
+    with _door() as door:
+        # Fresh gateway: null inputResponses is refused -32602 without reaching the upstream.
+        fresh = jsonrpc(
+            door.post(TENANT_A, "prompts/get", {"name": PROMPT, "inputResponses": None}, extra_headers=NAMED)
+        )
+        assert fresh["error"]["code"] == -32602, fresh
+        assert len(door.upstream.received) == 0
+
+        # Complete an input-required round trip, then try null and every malformed shape.
+        first = jsonrpc(door.post(TENANT_A, "prompts/get", {"name": PROMPT}, extra_headers=NAMED))
+        sealed = first["result"]["requestState"]
+        retry = {"name": PROMPT, "inputResponses": {"q": ANSWER}, "requestState": sealed}
+        assert "error" not in jsonrpc(door.post(TENANT_A, "prompts/get", retry, extra_headers=NAMED))
+        before = len(door.upstream.received)
+
+        for bad in MALFORMED_INPUT_RESPONSES:
+            for extra in ({}, {"requestState": sealed}):
+                params = {"name": PROMPT, "inputResponses": bad, **extra}
+                payload = jsonrpc(door.post(TENANT_A, "prompts/get", params, extra_headers=NAMED))
+                assert payload["error"]["code"] == -32602, (bad, extra, payload)
+
+        for _ in range(30):
+            payload = jsonrpc(
+                door.post(TENANT_A, "prompts/get", {"name": PROMPT, "inputResponses": None}, extra_headers=NAMED)
+            )
+            assert payload["error"]["code"] == -32602, payload
+
+        assert len(door.upstream.received) == before
