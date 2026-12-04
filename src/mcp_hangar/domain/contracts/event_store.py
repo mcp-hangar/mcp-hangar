@@ -79,6 +79,19 @@ class ConcurrencyError(Exception):
         super().__init__(f"Concurrency conflict on stream '{stream_id}': expected version {expected}, actual {actual}")
 
 
+@dataclass(frozen=True)
+class AppendResult:
+    """What an append wrote: the stream's new version and, where the store knows them, the global positions.
+
+    `positions` is `None` for a store that cannot say, which is what the
+    default `IEventStore.append_with_positions` returns. Otherwise it holds one
+    position per event, in the order the events were given.
+    """
+
+    version: int
+    positions: tuple[int, ...] | None = None
+
+
 class StreamNotFoundError(Exception):
     """Raised when attempting to read a non-existent stream."""
 
@@ -177,6 +190,40 @@ class IEventStore(ABC):
             except ConcurrencyError:
                 continue
         return self.append(stream_id, events, self.get_stream_version(stream_id))
+
+    def append_with_positions(
+        self,
+        stream_id: str,
+        events: list[DomainEvent],
+        expected_version: int | None,
+    ) -> AppendResult:
+        """Append like `append`, or like `append_at_end` when `expected_version` is None, and say where.
+
+        `EventBus` needs the global positions its own batch was written at to
+        move the dispatch checkpoint (#2357). Re-reading the tail after the mark
+        finds them only when one publisher runs at a time: two that read the
+        same mark take the same rows, and the mark ends behind what was
+        delivered.
+
+        The in-tree stores override this and report the positions from the
+        write itself. This default is for a store that has not: it appends and
+        reports no positions, and the bus then falls back to re-reading the
+        tail as it always did.
+
+        Args:
+            stream_id: Identifier of the event stream.
+            events: Events to append.
+            expected_version: As for `append`, or None to append at the end.
+
+        Returns:
+            The new stream version, and the positions or None.
+
+        Raises:
+            ConcurrencyError: As `append` does, when a version was claimed.
+        """
+        if expected_version is None:
+            return AppendResult(self.append_at_end(stream_id, events))
+        return AppendResult(self.append(stream_id, events, expected_version))
 
     @abstractmethod
     def read_stream(

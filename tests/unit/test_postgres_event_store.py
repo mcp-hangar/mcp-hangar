@@ -121,7 +121,8 @@ class TestSqlShapes:
 
     def test_append_new_stream_uses_insert_on_conflict_do_nothing(self):
         store, mock_conn, mock_cursor = self._mock_store()
-        mock_cursor.fetchone.return_value = ("s1",)
+        # The stream row the guard returns, then the event's `RETURNING global_position`.
+        mock_cursor.fetchone.side_effect = [("s1",), (1,)]
 
         store.append("s1", [_make_event()], expected_version=-1)
 
@@ -136,7 +137,8 @@ class TestSqlShapes:
 
     def test_append_existing_stream_uses_conditional_update(self):
         store, mock_conn, mock_cursor = self._mock_store()
-        mock_cursor.fetchone.return_value = ("s1",)
+        # The stream row the guard returns, then the event's `RETURNING global_position`.
+        mock_cursor.fetchone.side_effect = [("s1",), (1,)]
 
         store.append("s1", [_make_event()], expected_version=4)
 
@@ -153,7 +155,8 @@ class TestSqlShapes:
 
     def test_append_inserts_event_rows_with_percent_s_placeholders(self):
         store, mock_conn, mock_cursor = self._mock_store()
-        mock_cursor.fetchone.return_value = ("s1",)
+        # The stream row the guard returns, then the event's `RETURNING global_position`.
+        mock_cursor.fetchone.side_effect = [("s1",), (1,)]
 
         store.append("s1", [_make_event()], expected_version=-1)
 
@@ -277,6 +280,8 @@ class _FakeCursor:
                 "xact_id": self._conn.xid() if self._conn is not None else self._db.next_xid(),
             }
         )
+        # `RETURNING global_position`, which the store reads back (#2357).
+        self._result = [(self._db.events[-1]["global_position"],)]
         self.rowcount = 1
 
     def _select_horizon(self, params: tuple) -> None:

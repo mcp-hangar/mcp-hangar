@@ -8,7 +8,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass, field
 from typing import Any, ClassVar
 
-from mcp_hangar.domain.contracts.event_store import ConcurrencyError, IEventStore
+from mcp_hangar.domain.contracts.event_store import AppendResult, ConcurrencyError, IEventStore
 from mcp_hangar.domain.events import DomainEvent
 from mcp_hangar.domain.exceptions import CompactionError
 from mcp_hangar.logging_config import get_logger
@@ -66,7 +66,22 @@ class InMemoryEventStore(IEventStore):
         """Append events with optimistic concurrency."""
         if not events:
             return expected_version
+        return self._append(stream_id, events, expected_version).version
 
+    def append_with_positions(
+        self,
+        stream_id: str,
+        events: list[DomainEvent],
+        expected_version: int | None,
+    ) -> AppendResult:
+        """Append, checking the version unless it is None, and return the positions the batch took."""
+        if not events:
+            version = self.get_stream_version(stream_id) if expected_version is None else expected_version
+            return AppendResult(version, ())
+        return self._append(stream_id, events, expected_version)
+
+    def _append(self, stream_id: str, events: list[DomainEvent], expected_version: int | None) -> AppendResult:
+        """Check the version unless it is None, then append, under the lock every writer takes."""
         with self._lock:
             # Get or create stream
             stream = self._streams.get(stream_id)
@@ -75,12 +90,14 @@ class InMemoryEventStore(IEventStore):
                 self._streams[stream_id] = stream
 
             # Check version
-            if stream.version != expected_version:
+            if expected_version is not None and stream.version != expected_version:
                 raise ConcurrencyError(stream_id, expected_version, stream.version)
 
             # Append events
+            positions: list[int] = []
             for event in events:
                 self._global_position += 1
+                positions.append(self._global_position)
                 stream.version += 1
 
                 stored = StoredEvent(
@@ -99,7 +116,7 @@ class InMemoryEventStore(IEventStore):
                 new_version=stream.version,
             )
 
-            return stream.version
+            return AppendResult(stream.version, tuple(positions))
 
     def append_at_end(self, stream_id: str, events: list[DomainEvent]) -> int:
         """Append after whatever the stream holds, under the lock every writer takes.
