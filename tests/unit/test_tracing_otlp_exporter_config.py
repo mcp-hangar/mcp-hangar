@@ -376,9 +376,7 @@ class TestWhatHoldsOnEverySdkRelease:
     def test_the_grpc_exporter_logger_loses_endpoint_userinfo(self, caplog: pytest.LogCaptureFixture) -> None:
         sdk_logger = logging.getLogger("opentelemetry.exporter.otlp.proto.grpc.exporter")
         with caplog.at_level(logging.WARNING, logger=sdk_logger.name):
-            sdk_logger.warning(
-                "Endpoint path '%s' will be ignored. gRPC exporter uses '%s'", "/v1", f"u:{SECRET}@c:4317"
-            )
+            sdk_logger.warning("Endpoint path '%s' will be ignored. gRPC exporter uses '%s'", "/v1", "name:word@c:4317")
         assert caplog.messages == ["Endpoint path '/v1' will be ignored. gRPC exporter uses 'c:4317'"]
 
     @pytest.mark.parametrize(
