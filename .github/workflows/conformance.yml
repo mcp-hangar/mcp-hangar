@@ -378,6 +378,11 @@ jobs:
           python -m pip install --upgrade pip
           pip install -e .
 
+      # Every scenario starts its own gateway at once, and the suite's default
+      # 30 s per client was most of a normal run (23-26 s) and less than a slow
+      # runner needed (31-34 s, #2373). 120 s is also above the harness's own
+      # 90 s wait for its gateway, so a gateway that never comes up is reported
+      # by the harness with its log, not killed as a bare suite timeout.
       - name: Run the conformance suite against Hangar as a client
         env:
           SELECT: ${{ matrix.select }}
@@ -386,6 +391,7 @@ jobs:
           # shellcheck disable=SC2086 # SELECT is a list of flags
           npx -y "@modelcontextprotocol/conformance@${SUITE}" client \
             --command "python tests/conformance/hangar_client.py" \
+            --timeout 120000 \
             $SELECT \
             --expected-failures "tests/conformance/baseline-client-${REVISION}.yml" \
             --output-dir conformance-results
