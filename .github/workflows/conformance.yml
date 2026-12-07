@@ -378,11 +378,13 @@ jobs:
           python -m pip install --upgrade pip
           pip install -e .
 
-      # Every scenario starts its own gateway at once, and the suite's default
-      # 30 s per client was most of a normal run (23-26 s) and less than a slow
-      # runner needed (31-34 s, #2373). 120 s is also above the harness's own
-      # 90 s wait for its gateway, so a gateway that never comes up is reported
-      # by the harness with its log, not killed as a bare suite timeout.
+      # A client the suite times out is not stopped: only its `sh -c` wrapper
+      # is killed, the harness finishes and its verdict counts, but the suite
+      # reads the wrapper's exit code (0) and drops the client's stderr. At the
+      # default 30 s a slow runner, where every scenario needs 31-34 s, hid
+      # every harness failure that way (#2373). 120 s lies above the harness's
+      # 90 s wait for its gateway plus the start, list and call after it, so a
+      # failed client is reported with its reason and the gateway log.
       - name: Run the conformance suite against Hangar as a client
         env:
           SELECT: ${{ matrix.select }}
