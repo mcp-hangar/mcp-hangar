@@ -27,6 +27,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 from typing import IO
@@ -157,7 +158,12 @@ def main() -> int:
             elif tools and scenario not in LIST_ONLY:
                 asyncio.run(_call(gateway, [(tools[0]["name"], {"a": 2, "b": 3})]))
             return 0
-        except Exception:
+        except Exception as error:
+            if isinstance(error, urllib.error.HTTPError):
+                # The gateway names the reason in the body; the exception's own
+                # text is only the status line (#2377).
+                body = error.read()[:2000].decode("utf-8", "replace")
+                print(f"HTTP {error.code} from {error.filename}: {body}", file=sys.stderr)
             log.seek(0)
             print(log.read()[-4000:], file=sys.stderr)
             raise
