@@ -127,7 +127,10 @@ class TestTheServedPathWritesThem:
         assert _moved(before, after, CHANGES) == 1
 
     def test_the_sdks_listing_before_a_call_measures_nothing_and_moves_no_memory(self, monkeypatch) -> None:
-        """#1049: a 2026-07-28 call with arguments makes the SDK list first. The client received nothing."""
+        """#1049: a call with arguments of a name that is no upstream tool lists first. The client received nothing.
+
+        A call of an upstream tool resolves that tool alone and does not list at all (#2343).
+        """
         listings: list[str | None] = []
         generate = flat_tool_projection.generate_projection
 
@@ -146,8 +149,10 @@ class TestTheServedPathWritesThem:
             assert door.result(TENANT_A, "read_item", {"x": "1"})["content"] == [
                 {"type": "text", "text": "did read_item"}
             ]
+            assert listings == [], "a call of an upstream tool listed the catalogue (#2343)"
+            door.call(TENANT_A, "no_such_tool", {"x": "1"})
             after_call = _scrape(door)
-            assert listings == [TENANT_A], "the SDK did not list before the call, so this test would prove nothing"
+            assert listings == [TENANT_A], "nothing listed before the call, so this test would prove nothing"
 
             assert door.names(TENANT_A) == ["read_item"]
             after_listing = _scrape(door)
