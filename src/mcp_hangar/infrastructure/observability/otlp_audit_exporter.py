@@ -7,6 +7,7 @@ without one -- no SDK, or nothing registered -- records go to the structured log
 MIT licensed -- part of core observability infrastructure.
 """
 
+import importlib
 import threading
 import time
 from collections.abc import Mapping
@@ -16,7 +17,12 @@ from ...domain.events import current_instance_id
 from ...logging_config import env_length_limit, get_logger, truncate_text
 from ...metrics import record_otlp_audit_export_failure
 from ...observability.conventions import MCP, Caller, Cost, GenAI, McpServer, Route, Upstream
-from ...observability.tracing import OtlpExporterSettings, _build_resource, resolve_otlp_exporter_settings
+from ...observability.tracing import (
+    OtlpExporterSettings,
+    _build_resource,
+    resolve_otlp_exporter_settings,
+    shutdown_exporter,
+)
 
 logger = get_logger(__name__)
 
@@ -30,29 +36,56 @@ AUDIT_LOG_SHUTDOWN_TIMEOUT_S = 5.0
 AUDIT_ATTRIBUTE_LENGTH_LIMIT = 256
 AUDIT_ATTRIBUTE_LENGTH_LIMIT_ENV = "MCP_AUDIT_ATTRIBUTE_LENGTH_LIMIT"
 
-# The logs API and SDK are underscore modules in every supported release; these
-# are the names relied on. ProxyLoggerProvider is what the API hands out until a
-# provider is registered, as ProxyTracerProvider is for traces.
+
+def _first_module(*names: str) -> Any:
+    """The first of ``names`` that imports; ImportError when none does."""
+    for name in names[:-1]:
+        try:
+            return importlib.import_module(name)
+        except ImportError:
+            continue
+    return importlib.import_module(names[-1])
+
+
+# The logs API and SDK went stable in 1.46 as `opentelemetry.logs` and
+# `opentelemetry.sdk.logs`; before that they are the underscore modules, which
+# 1.46 keeps as deprecated shims without their `_internal` packages. The stable
+# name is tried first, so a release that has it never takes the deprecated one.
+# ProxyLoggerProvider is what the API hands out until a provider is registered,
+# as ProxyTracerProvider is for traces; it is public in neither layout, so a
+# release that moves it again turns audit export off, and the audit suites fail.
 try:
-    import opentelemetry.sdk._logs as _sdk_logs
-    from opentelemetry._logs import LogRecord, SeverityNumber, get_logger_provider, set_logger_provider
-    from opentelemetry._logs._internal import ProxyLoggerProvider
-    from opentelemetry.sdk._logs import LoggerProvider
-    from opentelemetry.sdk._logs.export import BatchLogRecordProcessor
     from opentelemetry.sdk.version import __version__ as _sdk_version
 
+    _logs_api = _first_module("opentelemetry.logs", "opentelemetry._logs")
+    _sdk_logs = _first_module("opentelemetry.sdk.logs", "opentelemetry.sdk._logs")
+    LogRecord = _logs_api.LogRecord
+    SeverityNumber = _logs_api.SeverityNumber
+    get_logger_provider = _logs_api.get_logger_provider
+    set_logger_provider = _logs_api.set_logger_provider
+    ProxyLoggerProvider = _first_module(
+        "opentelemetry.logs._internal", "opentelemetry._logs._internal"
+    ).ProxyLoggerProvider
+    LoggerProvider = _sdk_logs.LoggerProvider
+    BatchLogRecordProcessor = _first_module(
+        "opentelemetry.sdk.logs.export", "opentelemetry.sdk._logs.export"
+    ).BatchLogRecordProcessor
+
     OTEL_LOGS_AVAILABLE = True
-except ImportError:
+except (ImportError, AttributeError):
     OTEL_LOGS_AVAILABLE = False
 
 # The OTLP/gRPC log exporter, the default protocol's. OTLP/HTTP is imported only
-# when selected: see _build_otlp_log_exporter().
+# when selected: see _build_otlp_log_exporter(). Each is `log_exporter` from 1.46
+# and `_log_exporter` before it.
+OTLPLogExporter: Any = None
 try:
-    from opentelemetry.exporter.otlp.proto.grpc import _log_exporter as _otlp_logs
-
-    OTLPLogExporter: Any = _otlp_logs.OTLPLogExporter
+    OTLPLogExporter = _first_module(
+        "opentelemetry.exporter.otlp.proto.grpc.log_exporter",
+        "opentelemetry.exporter.otlp.proto.grpc._log_exporter",
+    ).OTLPLogExporter
 except ImportError:
-    OTLPLogExporter = None
+    pass
 
 # The OTLP protocols Hangar builds a log exporter for, and the package each needs.
 _OTLP_LOG_EXPORTER_PACKAGES = {
@@ -118,8 +151,8 @@ class _MeteredLogExporter:
             record_otlp_audit_export_failure()
         return result
 
-    def shutdown(self) -> None:
-        self._inner.shutdown()
+    def shutdown(self, timeout_millis: float | None = None) -> None:
+        shutdown_exporter(self._inner, timeout_millis)
 
     def force_flush(self, timeout_millis: int = 30000) -> bool:
         return bool(self._inner.force_flush(timeout_millis))
@@ -220,10 +253,12 @@ def _build_otlp_log_exporter(settings: OtlpExporterSettings) -> Any:
 def _otlp_http_log_exporter_class() -> Any:
     """The SDK's OTLP/HTTP log exporter class, or None when its package is absent."""
     try:
-        from opentelemetry.exporter.otlp.proto.http._log_exporter import OTLPLogExporter as OTLPHttpLogExporter
+        return _first_module(
+            "opentelemetry.exporter.otlp.proto.http.log_exporter",
+            "opentelemetry.exporter.otlp.proto.http._log_exporter",
+        ).OTLPLogExporter
     except ImportError:
         return None
-    return OTLPHttpLogExporter
 
 
 def audit_log_export_configured() -> bool:
