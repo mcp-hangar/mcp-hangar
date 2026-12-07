@@ -1,1 +1,0 @@
-**core:** a log call below the configured level is now dropped before the structlog processors run, so a record that is not written no longer pays for secret redaction. `MCP_LOG_LEVEL=ERROR` now saves that cost as well as the write. Every record that is written is redacted as before, and a level changed at runtime with `setLevel` still applies.
