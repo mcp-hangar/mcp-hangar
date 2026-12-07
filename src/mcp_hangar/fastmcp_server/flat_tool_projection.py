@@ -746,20 +746,60 @@ def _install_projected_schema_lookup(low: Any) -> None:
 
 
 async def _list_if_the_sdk_did_not(mcp_ctx: Any, load_management: Any) -> None:
-    """Run the pre-dispatch listing mcp 2.0.0 ran and 2.3.0 does not (#1791).
+    """Leave what the pre-dispatch listing of mcp 2.0.0 left, which 2.3.0 does not run (#1791).
 
     That listing left the per-POST memo and the schema
     `_record_validated_param_headers` reads (#1049, #1597). The same code runs
-    here, so what follows reads the same facts. A failed listing has already
-    marked the POST as unchecked; it must not fail the call, as the SDK's
-    fail-open lookup did not.
+    here, so what follows reads the same facts. A failure has already marked
+    the POST as unchecked; it must not fail the call, as the SDK's fail-open
+    lookup did not.
     """
     if not _call_carries_param_check(mcp_ctx) or _listing_ran_on_this_post(mcp_ctx):
         return
     try:
-        await _list_projected_tools(mcp_ctx, load_management)
-    except Exception:  # noqa: BLE001 -- marked skipped by the listing; the required guard decides
+        # An upstream tool needs its own definition and the routes, not the
+        # catalogue and the management surface (#2343).
+        if not _resolved_the_called_tool_alone(mcp_ctx):
+            await _list_projected_tools(mcp_ctx, load_management)
+    except Exception:  # noqa: BLE001 -- marked skipped where it failed; the required guard decides
         return
+
+
+def _resolved_the_called_tool_alone(mcp_ctx: Any) -> bool:
+    """Leave what a call of an upstream tool reads from the listing, without listing (#2343).
+
+    The call reads two things the listing left: the routes (#1049) and the
+    called tool's schema (#1597). Both are produced here by the listing's own
+    functions, `_build_flat_map` for this caller and `_build_mcp_tool_list` on
+    the one route, so the schema is the definition the listing would have
+    served this caller under that name, and it goes through the same
+    `_observe_param_header_skips`. What is left out is every other tool's
+    definition and the `hangar_*` tools the caller may see, which a call of an
+    upstream tool never read: an upstream tool cannot take a management tool's
+    name (#2031), so the match was always the governed one.
+
+    False when the name is not one of this caller's upstream tools, a
+    management tool or an unknown name: the full listing then runs, as before.
+    A failure is counted and marked as the listing's is, and raised.
+    """
+    identity = get_identity_context()
+    tenant_id: str | None = identity.caller.tenant_id if identity is not None else None
+    params = _envelope(mcp_ctx).get("params")
+    name = params.get("name") if isinstance(params, dict) else None
+    try:
+        routes = _build_flat_map(tenant_id)
+        if not isinstance(name, str) or name not in routes:
+            return False
+        definitions = _build_mcp_tool_list({name: routes[name]}, tenant_id)
+    except Exception:  # noqa: BLE001 -- nobody will check these headers; count, mark, then re-raise
+        prometheus_metrics.PARAM_HEADER_VALIDATION_SKIPPED_TOTAL.inc(reason="listing_failed")
+        _mark_param_validation_skipped(mcp_ctx)
+        raise
+    _observe_param_header_skips(mcp_ctx, definitions, [])
+    # The memo holds the routes the call dispatches on and the one definition read here.
+    called = MappingProxyType({tool.name: tool for tool in definitions})
+    _memoise_flat_map(mcp_ctx, Projection(tenant_id=tenant_id, routes=MappingProxyType(routes), tools=called))
+    return True
 
 
 def _listing_ran_on_this_post(mcp_ctx: Any) -> bool:
@@ -1449,9 +1489,10 @@ def register_flat_tool_handlers(mcp: FastMCP) -> None:
             # mcp 2.0.0 listed the tools before dispatching a call, to resolve the
             # Mcp-Param schema (#1049), and that listing left the memo and the
             # schema `_record_validated_param_headers` reads. 2.3.0 does not list:
-            # run it here, the same code, so what follows reads the same facts
-            # (#1791). A failed listing marked the POST as unchecked; it must
-            # not fail the call, as the SDK did not.
+            # leave them here, with the same code, so what follows reads the same
+            # facts (#1791): for an upstream tool its own definition alone
+            # (#2343), for any other name the listing. A failure marked the POST
+            # as unchecked; it must not fail the call, as the SDK did not.
             await _list_if_the_sdk_did_not(ctx, _management_tools)
             # The L7 egress evaluator selects on Mcp-Param-* (#1058), and the
             # aggregate that runs it is several frames and one worker thread

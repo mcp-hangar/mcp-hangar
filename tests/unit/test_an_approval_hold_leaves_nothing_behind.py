@@ -36,6 +36,7 @@ from mcp_hangar.approvals.service import ApprovalGateService
 from mcp_hangar.domain.services.tool_access_resolver import get_tool_access_resolver, reset_tool_access_resolver
 from mcp_hangar.domain.value_objects.tool_access_policy import ToolAccessPolicy
 from mcp_hangar.server.tools.batch import BatchExecutor, CallResult, CallSpec
+from mcp_hangar.server.tools.batch import executor as executor_mod
 from mcp_hangar.server.tools.batch.executor import _run_approval_coroutine
 from mcp_hangar.server.tools.batch.shutdown import track_batch
 
@@ -345,6 +346,19 @@ def _fill_the_publish_pool() -> None:
         future.result(timeout=10)
 
 
+def _fill_the_lone_call_threads() -> None:
+    """Start, now, a kept thread for each of the N calls the measured run holds at once (#2347).
+
+    A batch of one call runs on a kept thread. Like the publish pool, those
+    grow on demand up to their cap and then stay, so one started during the
+    measured run would read as a leak.
+    """
+    barrier = threading.Barrier(N)
+    for future in [executor_mod._lone_call_threads.submit(barrier.wait, 5) for _ in range(N)]:
+        assert future is not None
+        future.result(timeout=10)
+
+
 # --- the regression ----------------------------------------------------------------
 
 
@@ -354,6 +368,7 @@ def test_held_calls_leave_threads_and_descriptors_at_baseline(name: str) -> None
     outcome = OUTCOMES[name]
     with served_world() as world:
         _fill_the_publish_pool()
+        _fill_the_lone_call_threads()
         outcome.run(world, 2)  # warm-up: whatever is lazily built once, and kept, is built now
         baseline = Counts.now()
 
