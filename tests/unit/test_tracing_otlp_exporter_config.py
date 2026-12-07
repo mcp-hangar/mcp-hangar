@@ -18,6 +18,7 @@ one-shot per process, and there the logs are Hangar's real stderr.
 """
 
 import json
+import logging
 import os
 import subprocess
 import sys
@@ -367,3 +368,34 @@ class TestBootstrap:
         assert seen["initialized"] is (protocol != "http/json")
         assert "tracing_otlp_exporter_" in logs  # the lines that would carry them were written
         assert SECRET not in logs
+
+
+class TestWhatHoldsOnEverySdkRelease:
+    """The two 1.46 behaviours Hangar meets, without needing that release installed."""
+
+    def test_the_grpc_exporter_logger_loses_endpoint_userinfo(self, caplog: pytest.LogCaptureFixture) -> None:
+        sdk_logger = logging.getLogger("opentelemetry.exporter.otlp.proto.grpc.exporter")
+        with caplog.at_level(logging.WARNING, logger=sdk_logger.name):
+            sdk_logger.warning(
+                "Endpoint path '%s' will be ignored. gRPC exporter uses '%s'", "/v1", f"u:{SECRET}@c:4317"
+            )
+        assert caplog.messages == ["Endpoint path '/v1' will be ignored. gRPC exporter uses 'c:4317'"]
+
+    @pytest.mark.parametrize(
+        ("budget", "received"),
+        [(1500.0, [("timed", 1500.0), ("plain", None)]), (None, [("timed", None), ("plain", None)])],
+    )
+    def test_a_shutdown_budget_reaches_only_an_exporter_that_takes_one(self, budget, received) -> None:  # noqa: ANN001
+        calls: list[tuple[str, float | None]] = []
+
+        class Timed:
+            def shutdown(self, timeout_millis: float | None = None) -> None:
+                calls.append(("timed", timeout_millis))
+
+        class Plain:
+            def shutdown(self) -> None:
+                calls.append(("plain", None))
+
+        for exporter in (Timed(), Plain()):
+            tracing.shutdown_exporter(exporter, budget)
+        assert calls == received

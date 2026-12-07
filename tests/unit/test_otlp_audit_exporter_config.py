@@ -22,6 +22,8 @@ The bootstrap cases run in a subprocess: a registered logger provider is
 one-shot per process, and there the logs are Hangar's real stderr.
 """
 
+import importlib
+import importlib.util
 import json
 import os
 import subprocess
@@ -37,8 +39,20 @@ LOGS = "http://logs-collector:4317"
 GENERIC = "http://generic-collector:4317"
 HANGAR = "http://hangar-collector:4317"
 SECRET = "s3cr3t-credential-value"
-GRPC_LOGS = "opentelemetry.exporter.otlp.proto.grpc._log_exporter"
-HTTP_LOGS = "opentelemetry.exporter.otlp.proto.http._log_exporter"
+
+
+def _log_exporter_module(transport: str) -> str:
+    """The module of that transport's log exporter: `log_exporter` from SDK 1.46, `_log_exporter` before."""
+    package = f"opentelemetry.exporter.otlp.proto.{transport}"
+    try:
+        stable = importlib.util.find_spec(f"{package}.log_exporter") is not None
+    except ModuleNotFoundError:  # no SDK at all; the tests that use the name are skipped
+        stable = True
+    return f"{package}.log_exporter" if stable else f"{package}._log_exporter"
+
+
+GRPC_LOGS = _log_exporter_module("grpc")
+HTTP_LOGS = _log_exporter_module("http")
 
 
 @pytest.fixture(autouse=True)
@@ -85,9 +99,7 @@ class TestRealLogExporters:
 
     @staticmethod
     def _assert_grpc(exporter, channels: list[str], endpoint: str, insecure: bool) -> None:  # noqa: ANN001
-        from opentelemetry.exporter.otlp.proto.grpc._log_exporter import OTLPLogExporter
-
-        assert type(exporter) is OTLPLogExporter
+        assert type(exporter) is importlib.import_module(GRPC_LOGS).OTLPLogExporter
         assert exporter._endpoint == endpoint
         assert channels == ["insecure_channel" if insecure else "secure_channel"]
         if hasattr(exporter, "_insecure"):  # SDK >= 1.37 keeps it; 1.35 only picks the channel
@@ -95,9 +107,7 @@ class TestRealLogExporters:
 
     @staticmethod
     def _assert_http(exporter, endpoint: str) -> None:  # noqa: ANN001
-        from opentelemetry.exporter.otlp.proto.http._log_exporter import OTLPLogExporter
-
-        assert type(exporter) is OTLPLogExporter
+        assert type(exporter) is importlib.import_module(HTTP_LOGS).OTLPLogExporter
         assert exporter._endpoint == endpoint
 
     # -- TLS --------------------------------------------------------------
