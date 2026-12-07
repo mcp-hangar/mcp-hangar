@@ -29,6 +29,7 @@ import tempfile
 import time
 import urllib.request
 from pathlib import Path
+from typing import IO
 
 SERVER = "upstream"
 # The test server answers tools/list only: a tools/call would get -32601 and
@@ -38,6 +39,8 @@ LIST_ONLY = {"json-schema-ref-no-deref"}
 # one, and the test server checks that `$schema`, `$defs` and the rest survived.
 SCHEMA_SCENARIO = "json-schema-2020-12-preservation"
 SCHEMA_TOOL, ECHO_TOOL = "json_schema_2020_12_tool", "json_schema_echo"
+# How many ports a gateway may lose to another process before the run fails.
+PORT_ATTEMPTS = 3
 
 
 def _free_port() -> int:
@@ -74,20 +77,21 @@ def _context_calls() -> list[tuple[str, dict]]:
     return [(call["name"], call.get("arguments") or {}) for call in context.get("toolCalls") or []]
 
 
-def main() -> int:
-    url = sys.argv[-1]
-    scenario = os.environ.get("MCP_CONFORMANCE_SCENARIO", "")
-    port = _free_port()
-    gateway = f"http://127.0.0.1:{port}"
-    with tempfile.TemporaryDirectory() as tmp:
-        config = Path(tmp) / "config.yaml"
-        config.write_text(
-            f"logging:\n  level: WARNING\nmcp_servers:\n  {SERVER}:\n    mode: remote\n"
-            f"    endpoint: {json.dumps(url)}\n    idle_ttl_s: 300\n",
-            encoding="utf-8",
-        )
-        log = open(Path(tmp) / "gateway.log", "w+", encoding="utf-8")  # noqa: SIM115 -- read back on failure
-        gateway_process = subprocess.Popen(
+def _start_gateway(config: Path, log: IO[str]) -> tuple[subprocess.Popen[bytes], str]:
+    """Start the gateway and wait until it answers; on another port if its own was taken (#2371).
+
+    ``_free_port`` names a port that was free a moment ago. On a loaded runner
+    the gateway binds it many seconds later, while every other scenario's
+    harness, gateway and test server start too, and whatever took the port in
+    between makes the gateway exit at once. Polling the port alone then waited
+    a minute on a dead gateway, past the suite's own timeout, and the scenario
+    failed with nothing said about why.
+    """
+    for _ in range(PORT_ATTEMPTS):
+        port = _free_port()
+        log.seek(0)
+        log.truncate()
+        process = subprocess.Popen(
             [
                 str(Path(sys.executable).with_name("mcp-hangar")),
                 "--config",
@@ -101,16 +105,47 @@ def main() -> int:
             ],
             stdout=log,
             stderr=subprocess.STDOUT,
+            # Its own `data/`: from the repository root every gateway of the run
+            # shared one event store and replayed the others' events.
+            cwd=config.parent,
         )
+        gateway = f"http://127.0.0.1:{port}"
         try:
             for _ in range(120):
+                if process.poll() is not None:
+                    break
                 try:
                     _request("GET", gateway + "/health/live")
-                    break
+                    return process, gateway
                 except OSError:
                     time.sleep(0.5)
             else:
                 raise RuntimeError("the gateway never became healthy")
+        except BaseException:
+            process.terminate()
+            process.wait(timeout=30)
+            raise
+        log.seek(0)
+        if "address already in use" not in log.read():
+            raise RuntimeError(f"the gateway exited with code {process.returncode} before it became healthy")
+        print(f"port {port} was taken before the gateway bound it; starting it on another", file=sys.stderr)
+    raise RuntimeError(f"the gateway lost its port {PORT_ATTEMPTS} times")
+
+
+def main() -> int:
+    url = sys.argv[-1]
+    scenario = os.environ.get("MCP_CONFORMANCE_SCENARIO", "")
+    with tempfile.TemporaryDirectory() as tmp:
+        config = Path(tmp) / "config.yaml"
+        config.write_text(
+            f"logging:\n  level: WARNING\nmcp_servers:\n  {SERVER}:\n    mode: remote\n"
+            f"    endpoint: {json.dumps(url)}\n    idle_ttl_s: 300\n",
+            encoding="utf-8",
+        )
+        log = open(Path(tmp) / "gateway.log", "w+", encoding="utf-8")  # noqa: SIM115 -- read back on failure
+        gateway_process = None
+        try:
+            gateway_process, gateway = _start_gateway(config, log)
             _request("POST", f"{gateway}/api/mcp_servers/{SERVER}/start")
             tools = _request("GET", f"{gateway}/api/mcp_servers/{SERVER}/tools").get("tools", [])
             print(f"listed {[t.get('name') for t in tools]}", file=sys.stderr)
@@ -127,8 +162,9 @@ def main() -> int:
             print(log.read()[-4000:], file=sys.stderr)
             raise
         finally:
-            gateway_process.terminate()
-            gateway_process.wait(timeout=30)
+            if gateway_process is not None:
+                gateway_process.terminate()
+                gateway_process.wait(timeout=30)
 
 
 if __name__ == "__main__":
