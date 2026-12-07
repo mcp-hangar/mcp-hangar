@@ -45,6 +45,8 @@ Example:
         do_work()
 """
 
+import inspect
+import logging
 import os
 import sys
 import threading
@@ -119,6 +121,39 @@ except ImportError:
     OTLP_AVAILABLE = False
     OTLPSpanExporter = None
 
+
+class _EndpointUserinfoFilter(logging.Filter):
+    """Keep the userinfo of an OTLP endpoint out of the SDK's own log lines.
+
+    From 1.46 the OTLP/gRPC exporter warns when its endpoint has a path, and
+    names the endpoint's authority -- ``user:password@host:port`` -- in the
+    line. Hangar never logs an endpoint for that reason, so the same holds for
+    the exporters it builds: every string argument of a record from that logger
+    loses what precedes its last ``@``. The line itself is kept.
+    """
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if isinstance(record.args, tuple):
+            record.args = tuple(arg.rpartition("@")[2] if isinstance(arg, str) else arg for arg in record.args)
+        return True
+
+
+# One logger serves the gRPC exporters of every signal, spans and audit records alike.
+logging.getLogger("opentelemetry.exporter.otlp.proto.grpc.exporter").addFilter(_EndpointUserinfoFilter())
+
+
+def shutdown_exporter(exporter: Any, timeout_millis: float | None = None) -> None:
+    """Shut ``exporter`` down, passing ``timeout_millis`` on when it takes one.
+
+    From 1.46 an SDK processor hands its exporter what is left of its own
+    shutdown budget; an exporter of an earlier release may take no argument.
+    """
+    if timeout_millis is not None and "timeout_millis" in inspect.signature(exporter.shutdown).parameters:
+        exporter.shutdown(timeout_millis=timeout_millis)
+    else:
+        exporter.shutdown()
+
+
 # The OTLP protocols Hangar builds a span exporter for, and the package each needs.
 _OTLP_SPAN_EXPORTER_PACKAGES = {
     "grpc": "opentelemetry-exporter-otlp-proto-grpc",
@@ -163,8 +198,8 @@ if OTEL_AVAILABLE:
                 record_otlp_export_failure()
             return result
 
-        def shutdown(self) -> None:
-            self._inner.shutdown()
+        def shutdown(self, timeout_millis: float | None = None) -> None:
+            shutdown_exporter(self._inner, timeout_millis)
 
         def force_flush(self, timeout_millis: int = 30000) -> bool:
             return bool(self._inner.force_flush(timeout_millis))
