@@ -289,3 +289,40 @@ def test_failed_migration_rolls_back_atomically(tmp_path: Path, monkeypatch: pyt
 
     assert "should_roll_back" not in columns
     assert "999_broken_migration" not in applied
+
+
+def test_initialize_on_already_migrated_db_does_not_block_on_active_writer(tmp_path: Path) -> None:
+    db_path = tmp_path / "already_migrated_writer.db"
+    asyncio.run(Database(DatabaseConfig(path=str(db_path))).initialize())
+
+    writer = sqlite3.connect(str(db_path), isolation_level=None)
+    try:
+        writer.execute("BEGIN IMMEDIATE")
+        db = Database(DatabaseConfig(path=str(db_path), busy_timeout_ms=200))
+        asyncio.run(db.initialize())
+        assert db._initialized is True
+    finally:
+        if writer.in_transaction:
+            writer.execute("ROLLBACK")
+        writer.close()
+
+
+def test_split_sql_statements_handles_multiple_statements_per_line_and_triggers() -> None:
+    sql = (
+        "-- leading comment with ; inside\n"
+        "CREATE TABLE t (id INT, note TEXT); INSERT INTO t VALUES (1, 'a;b');\n"
+        "CREATE TRIGGER tr BEFORE INSERT ON t BEGIN SELECT RAISE(ABORT, 'nope;'); END;\n"
+        "-- trailing comment\n"
+    )
+    statements = database_module._split_sql_statements(sql)
+    assert len(statements) == 3
+
+    conn = sqlite3.connect(":memory:", isolation_level=None)
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        for stmt in statements:
+            conn.execute(stmt)
+        conn.execute("COMMIT")
+        assert conn.execute("SELECT id, note FROM t").fetchall() == [(1, "a;b")]
+    finally:
+        conn.close()

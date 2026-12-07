@@ -162,7 +162,19 @@ class Database:
 
     async def _apply_migrations(self) -> None:
         """Apply database migrations atomically under a write lock."""
+        expected_names = {name for name, _ in MIGRATIONS}
         async with self.connection() as conn:
+            # Fast read-only pre-check: an already-migrated database needs no
+            # write lock, so initialize() succeeds even while another connection
+            # holds a write transaction.
+            cursor = await conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = '_migrations'")
+            if await cursor.fetchone() is not None:
+                cursor = await conn.execute("SELECT name FROM _migrations")
+                applied = {row[0] for row in await cursor.fetchall()}
+                if expected_names.issubset(applied):
+                    self._migrations_applied = True
+                    return
+
             await conn.execute("BEGIN IMMEDIATE")
             try:
                 # Create migrations tracking table
@@ -176,7 +188,7 @@ class Database:
                 """
                 )
 
-                # Get applied migrations
+                # Re-read under the write lock before applying pending migrations
                 cursor = await conn.execute("SELECT name FROM _migrations")
                 applied = {row[0] for row in await cursor.fetchall()}
 
@@ -247,56 +259,85 @@ class Database:
         logger.info("Database closed")
 
 
+_WAL_RETRYABLE_CODES = frozenset({sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED})
+
+
 async def _enable_wal(conn: aiosqlite.Connection, busy_timeout_ms: int) -> None:
     """Enable WAL mode, retrying briefly when concurrent openers race on the switch.
 
     Switching a SQLite database from rollback journal mode to WAL requires an
-    EXCLUSIVE lock; SQLite may return ``database is locked`` immediately rather
-    than waiting on ``busy_timeout`` when another connection holds a lock at
-    the same instant.
+    EXCLUSIVE lock; SQLite may return ``SQLITE_BUSY``/``SQLITE_LOCKED``
+    immediately rather than waiting on ``busy_timeout`` when another connection
+    holds a lock at the same instant. Total wall-clock wait is bounded by
+    ``busy_timeout_ms``.
     """
-    deadline = time.monotonic() + max(busy_timeout_ms / 1000.0, 0.1)
+    budget_s = max(busy_timeout_ms / 1000.0, 0.1)
+    deadline = time.monotonic() + budget_s
     delay = 0.01
-    while True:
-        try:
-            cursor = await conn.execute("PRAGMA journal_mode")
-            row = await cursor.fetchone()
-            if row is not None and str(row[0]).lower() == "wal":
+    timeout_clamped = False
+    try:
+        while True:
+            try:
+                cursor = await conn.execute("PRAGMA journal_mode")
+                row = await cursor.fetchone()
+                if row is not None and str(row[0]).lower() == "wal":
+                    return
+                remaining_ms = max(0, int((deadline - time.monotonic()) * 1000))
+                await conn.execute(f"PRAGMA busy_timeout = {remaining_ms}")
+                timeout_clamped = True
+                await conn.execute("PRAGMA journal_mode = WAL")
                 return
-            await conn.execute("PRAGMA journal_mode = WAL")
-            return
-        except sqlite3.OperationalError as exc:
-            if "locked" not in str(exc).lower() or time.monotonic() >= deadline:
-                raise
-            await asyncio.sleep(delay)
-            delay = min(delay * 2, 0.1)
+            except sqlite3.OperationalError as exc:
+                primary_code = exc.sqlite_errorcode & 0xFF
+                if primary_code not in _WAL_RETRYABLE_CODES or time.monotonic() >= deadline:
+                    raise
+                sleep_for = min(delay, max(0.0, deadline - time.monotonic()))
+                if sleep_for > 0:
+                    await asyncio.sleep(sleep_for)
+                delay = min(delay * 2, 0.1)
+    finally:
+        if timeout_clamped:
+            await conn.execute(f"PRAGMA busy_timeout = {busy_timeout_ms}")
 
 
 def _split_sql_statements(sql: str) -> list[str]:
     """Split a SQL migration script into individual executable statements.
 
-    Uses ``sqlite3.complete_statement`` so triggers containing ``BEGIN ... END;``
-    blocks are kept intact. Statements are executed via ``conn.execute()`` inside
-    a ``BEGIN IMMEDIATE`` transaction instead of ``conn.executescript()``, which
-    implicitly commits and drops the write lock.
+    Scans to each semicolon and uses ``sqlite3.complete_statement`` to decide
+    whether a statement is complete, so triggers containing ``BEGIN ... END;``
+    blocks, string literals containing semicolons, and multiple statements on
+    one line are all handled safely. Statements are executed via
+    ``conn.execute()`` inside a ``BEGIN IMMEDIATE`` transaction instead of
+    ``conn.executescript()``, which implicitly commits and drops the write lock.
     """
     statements: list[str] = []
     buffer: list[str] = []
     for line in sql.splitlines(keepends=True):
-        buffer.append(line)
-        candidate = "".join(buffer)
-        if sqlite3.complete_statement(candidate):
-            statement = candidate.strip()
-            if statement:
-                statements.append(statement)
-            buffer.clear()
+        start = 0
+        while True:
+            semi = line.find(";", start)
+            if semi == -1:
+                buffer.append(line[start:])
+                break
+            buffer.append(line[start : semi + 1])
+            candidate = "".join(buffer)
+            if sqlite3.complete_statement(candidate):
+                statement = candidate.strip()
+                if statement:
+                    statements.append(statement)
+                buffer.clear()
+            start = semi + 1
     remainder = "".join(buffer).strip()
-    if remainder:
+    if remainder and not all(not line.strip() or line.strip().startswith("--") for line in remainder.splitlines()):
         statements.append(remainder)
     return statements
 
 
-# Database migrations - applied in order
+# Database migrations - applied in order inside a single BEGIN IMMEDIATE transaction.
+# Because migrations run inside a transaction, `PRAGMA foreign_keys = OFF` is a
+# no-op in SQLite (table rebuilds relying on it would silently keep foreign keys
+# enforced), and non-transactional statements such as `VACUUM` or
+# `PRAGMA journal_mode` cannot be used here.
 MIGRATIONS: list[tuple[str, str]] = [
     (
         "001_initial_schema",
