@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.41.1](https://github.com/mcp-hangar/mcp-hangar/compare/v2.41.0...v2.41.1) (2026-12-08)
+
+### Changed
+
+- **core:** a batch of one call, which is every front-door `tools/call`, now runs on a kept worker thread instead of building a thread pool and starting a thread for each call. A warm call starts no thread, where it started one. Up to 40 such threads are kept; a call that finds them all busy gets a pool of its own as before, so no call waits behind another. The global timeout, the abandonment on shutdown, caller-gone cancellation and the per-call context copy are unchanged. ([#2347](https://github.com/mcp-hangar/mcp-hangar/pull/2347))
+- **core:** a front-door `tools/call` of an upstream tool no longer runs the whole `tools/list` before it dispatches. It resolves the called tool's definition alone, so it no longer builds every other definition or decides which `hangar_*` tools the caller may see. With an OPA policy configured, that was one authorization check per management tool on every call, each refusal logged and published. `Mcp-Param-*` headers are checked against the same schema as before, and a call of a management tool or an unknown name still takes the listing. ([#2343](https://github.com/mcp-hangar/mcp-hangar/pull/2343))
+
+### Fixed
+
+- **core:** starting multiple gateway instances or concurrent connections against the same SQLite database no longer fails with `duplicate column name`, `UNIQUE constraint failed: _migrations.name`, or `database is locked` errors during schema initialization ([#2378](https://github.com/mcp-hangar/mcp-hangar/pull/2378))
+
 ## [2.41.0](https://github.com/mcp-hangar/mcp-hangar/compare/v2.40.2...v2.41.0) (2026-12-07)
 
 ### Added
