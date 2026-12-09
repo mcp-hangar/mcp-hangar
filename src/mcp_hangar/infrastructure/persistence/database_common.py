@@ -15,6 +15,8 @@ from typing import Any, Final, Protocol
 
 import structlog
 
+from .database import _split_sql_statements
+
 logger = structlog.get_logger(__name__)
 
 
@@ -327,10 +329,18 @@ class MigrationRunner:
     def run(self) -> int:
         """Run pending migrations.
 
+        On SQLite the pending migrations run in one ``BEGIN IMMEDIATE``
+        transaction, so concurrent callers queue on the write lock and each
+        migration is applied once. A database that is already up to date is
+        checked with a plain read and takes no write lock.
+
         Returns:
             Number of migrations applied.
         """
         with self._conn_factory.get_connection() as conn:
+            if hasattr(conn, "executescript"):
+                return self._run_sqlite(conn)
+
             # Create migrations table
             self._ensure_migrations_table(conn)
 
@@ -346,7 +356,43 @@ class MigrationRunner:
 
             return applied
 
-    def _ensure_migrations_table(self, conn) -> None:
+    def _run_sqlite(self, conn: sqlite3.Connection) -> int:
+        """Apply pending SQLite migrations atomically under the write lock."""
+        if conn.in_transaction:
+            conn.commit()
+
+        try:
+            current_version = self._get_current_version(conn)
+        except sqlite3.OperationalError:
+            current_version = 0  # migrations table does not exist yet
+        if all(migration["version"] <= current_version for migration in self._migrations):
+            return 0
+
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            self._ensure_migrations_table(conn, commit=False)
+            # Re-read under the lock: another caller may have applied them while we waited.
+            current_version = self._get_current_version(conn)
+
+            applied = 0
+            for migration in self._migrations:
+                if migration["version"] > current_version:
+                    logger.info("applying_migration", version=migration["version"], name=migration["name"])
+                    for statement in _split_sql_statements(migration["sql"]):
+                        conn.execute(statement)
+                    conn.execute(
+                        f"INSERT INTO {self._table_name} (version, name, applied_at) VALUES (?, ?, ?)",
+                        (migration["version"], migration["name"], datetime.now(UTC).isoformat()),
+                    )
+                    applied += 1
+            conn.commit()
+        except BaseException:
+            if conn.in_transaction:
+                conn.rollback()
+            raise
+        return applied
+
+    def _ensure_migrations_table(self, conn, commit: bool = True) -> None:
         """Create migrations tracking table if not exists."""
         cursor = conn.cursor()
         cursor.execute(
@@ -358,7 +404,8 @@ class MigrationRunner:
             )
         """
         )
-        conn.commit()
+        if commit:
+            conn.commit()
 
     def _get_current_version(self, conn) -> int:
         """Get the current schema version."""
