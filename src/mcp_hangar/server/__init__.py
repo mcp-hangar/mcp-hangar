@@ -1,7 +1,6 @@
 """MCP Hangar Server.
 
-Production-grade MCP mcp_server registry with lazy loading, health monitoring,
-auto-discovery, and container support.
+The MCP gateway that pins every tool, holds risky calls for approval, and enforces egress policy.
 
 Usage:
     # CLI
