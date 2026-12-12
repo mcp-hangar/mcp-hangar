@@ -1,0 +1,1 @@
+**core:** starting multiple gateway instances or concurrent connections against the same SQLite database no longer fails with `duplicate column name`, `UNIQUE constraint failed: _migrations.name`, or `database is locked` errors during schema initialization
