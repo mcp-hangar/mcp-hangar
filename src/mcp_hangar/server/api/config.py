@@ -19,7 +19,7 @@ from starlette.routing import Route
 
 from ...application.commands.commands import ReloadConfigurationCommand
 from ...domain.exceptions import ConfigurationUnavailableError, ValidationError
-from ...domain.security.argument_redaction import redact_arguments
+from ...domain.security.argument_redaction import redact_arguments, redact_http_headers
 from ..bootstrap.composition import get_running_config_path
 from ..config_serializer import serialize_full_config, write_config_backup
 from .actor import request_actor
@@ -65,7 +65,24 @@ def _sanitize(config: dict) -> dict:
         if any(frag in key.lower() for frag in _SENSITIVE_FRAGMENTS):
             continue
         served[key] = redact_arguments({key: value})[key] if not isinstance(value, dict) else redact_arguments(value)
+    # Header values by type, as `to_config_dict` serves the in-memory side, so the
+    # file's side of the diff matches it (#2393). Every `http` block under
+    # `mcp_servers`, a group's inline member included.
+    _redact_upstream_headers(served.get("mcp_servers"))
     return served
+
+
+def _redact_upstream_headers(node: object) -> None:
+    """Redact, in place, the `headers` values of every `http` block at any depth of *node*."""
+    if isinstance(node, dict):
+        for key, value in node.items():
+            if key == "http" and isinstance(value, dict):
+                node[key] = redact_http_headers(value)
+            else:
+                _redact_upstream_headers(value)
+    elif isinstance(node, list):
+        for item in node:
+            _redact_upstream_headers(item)
 
 
 async def get_config(request: Request) -> HangarJSONResponse:

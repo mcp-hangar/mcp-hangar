@@ -1,0 +1,1 @@
+**core:** `POST /config/export`, a configuration backup and `GET /config/diff` redact every value of a remote server's `http.headers`, after `${VAR}` resolution, and keep the header names, as export already did for `env`; a backup now holds the header names but not their values

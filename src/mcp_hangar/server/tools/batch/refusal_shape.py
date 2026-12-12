@@ -37,6 +37,8 @@ GATE_DISPOSITIONS: dict[str, Disposition] = {
     "resolve_target": Disposition.HIDDEN,
     "tool_access": Disposition.HIDDEN,
     "withdrawal": Disposition.HIDDEN,
+    # Left out of every listing, so hidden as a withdrawal is (#2398, #2399).
+    "definition": Disposition.HIDDEN,
     "digest_pin": Disposition.SHAPED,
     # Withheld from the flat listing, so hidden here as a withdrawal is (#2253).
     "header_exposure": Disposition.HIDDEN,
@@ -46,6 +48,7 @@ GATE_DISPOSITIONS: dict[str, Disposition] = {
     "approval": Disposition.SHAPED,
     # By reason: see `_COLD_START_SHAPED`.
     "cold_start": Disposition.NOT_A_REFUSAL,
+    "deferred_definition": Disposition.HIDDEN,
     "deferred_digest_pin": Disposition.SHAPED,
     "deferred_header_exposure": Disposition.HIDDEN,
     "cancelled_after_cold_start": Disposition.NOT_A_REFUSAL,
