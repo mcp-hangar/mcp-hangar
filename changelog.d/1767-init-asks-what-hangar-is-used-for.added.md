@@ -1,1 +1,0 @@
-**cli:** `mcp-hangar init` ends with one optional line asking what Hangar is used for, linking `https://mcp-hangar.io/running`, which the site redirects to the project's "Are you running Hangar?" discussion. Nothing is sent anywhere; the line is printed text only.

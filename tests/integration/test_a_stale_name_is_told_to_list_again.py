@@ -149,7 +149,10 @@ class TestDeniedAndAbsentStayIndistinguishable:
 
 class TestOnlyAListingTheClientReceivedCounts:
     def test_the_sdks_own_listing_before_a_call_is_not_remembered(self, monkeypatch) -> None:
-        """A 2026-07-28 call with arguments makes the SDK list first (#1049). The client received nothing."""
+        """A call with arguments of a name that is no upstream tool lists first (#1049). The client received nothing.
+
+        A call of an upstream tool resolves that tool alone and does not list at all (#2343).
+        """
         listings: list[str | None] = []
         generate = flat_tool_projection.generate_projection
 
@@ -163,7 +166,9 @@ class TestOnlyAListingTheClientReceivedCounts:
             assert front_door.result(TENANT_A, "read_item", {"x": "1"})["content"] == [
                 {"type": "text", "text": "did read_item"}
             ]
-            assert listings == [TENANT_A], "the SDK did not list before the call, so this test would prove nothing"
+            assert listings == [], "a call of an upstream tool listed the catalogue (#2343)"
+            front_door.call(TENANT_A, "no_such_tool", {"x": "1"})
+            assert listings == [TENANT_A], "nothing listed before the call, so this test would prove nothing"
 
             get_tool_projection_registry().withdraw(SERVER, "write_item", tenant_id=TENANT_A)
 

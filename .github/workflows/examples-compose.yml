@@ -223,9 +223,10 @@ jobs:
               except (urllib.error.URLError, OSError) as exc:
                   last = f"{type(exc).__name__}: {exc}"
               else:
-                  payload = raw
-                  if "data:" in payload:
-                      payload = [ln[5:].strip() for ln in payload.splitlines() if ln.startswith("data:")][-1]
+                  # SSE only when a line starts with `data:`. A JSON answer can
+                  # hold the substring: the upstream's icons are `data:` URIs.
+                  events = [ln[5:].strip() for ln in raw.splitlines() if ln.startswith("data:")]
+                  payload = events[-1] if events else raw
                   answer = json.loads(payload)
                   result = answer.get("result") or {}
                   if "error" not in answer and not result.get("isError") and batch_succeeded(result):
