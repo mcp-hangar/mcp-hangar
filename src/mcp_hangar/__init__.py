@@ -1,7 +1,6 @@
-"""MCP Hangar - Production-grade MCP mcp_server management.
+"""MCP Hangar - MCP gateway with tool pinning and approvals.
 
-This package provides a production-grade registry for managing MCP (Model Context Protocol)
-mcp_servers with hot-loading, health monitoring, and automatic garbage collection.
+The MCP gateway that pins every tool, holds risky calls for approval, and enforces egress policy.
 
 Quick Start (recommended):
     from mcp_hangar import Hangar, SyncHangar

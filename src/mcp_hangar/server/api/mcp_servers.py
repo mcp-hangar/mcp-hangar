@@ -30,6 +30,7 @@ from ...application.queries.queries import (
 )
 from ...application.read_models.tool_projection import (
     WITHHELD_DIGEST_DRIFT,
+    WITHHELD_INVALID_DEFINITION,
     WITHHELD_WITHDRAWN,
     get_tool_projection_registry,
 )
@@ -248,9 +249,14 @@ def tool_with_digest(tool: dict[str, Any], mcp_server_id: str) -> dict[str, Any]
     "withdrawn"``: a call of it is refused, and its description is the text a
     withheld tool must not hand on. The status is the one the access decision
     reads (`withdrawal_status`).
+
+    A tool whose definition cannot be served is shown as its name, escaped,
+    and ``withheld: "invalid_definition"`` only, with no digest (#2398, #2399).
     """
     registry = get_tool_projection_registry()
     fields = registry.digest_fields(tool, named=mcp_server_id)
+    if fields.get("withheld") == WITHHELD_INVALID_DEFINITION:
+        return fields
     fields.pop("withheld", None)
     scopes = _pin_scopes(mcp_server_id)
     name = str(tool.get("name", ""))
