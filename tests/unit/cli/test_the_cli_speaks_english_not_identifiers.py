@@ -75,11 +75,11 @@ def test_the_root_help_says_what_hangar_is():
     # category nobody searches for, in the vocabulary of the code.
     text = rendered([])
 
-    # The one tagline in its short form (#1783, reworded in #2240): what Hangar
-    # is on the call path, not the category it is compared with.
-    assert "Policy enforcement plane for MCP" in text
+    # The one tagline in its short form (#1783, confirmed 2026-12-12):
+    # "MCP gateway with tool pinning and approvals".
+    assert "MCP gateway with tool pinning and approvals" in text
     assert "Production-grade" not in text
-    assert "MCP gateway with tool pinning" not in text
+    assert "Policy enforcement plane for MCP" not in text
 
 
 def test_the_old_flag_spelling_still_works():
