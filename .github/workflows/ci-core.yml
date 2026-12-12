@@ -476,3 +476,8 @@ jobs:
         with:
           name: core-dist
           path: dist/
+          # Nothing downloads this from a later run; it is here to inspect a
+          # PR's wheel. One per run at the 90-day default made it the largest
+          # share of the repository's artifact list, which ClusterFuzzLite
+          # pages through on every PR (#2396). Releases build their own dist.
+          retention-days: 7
