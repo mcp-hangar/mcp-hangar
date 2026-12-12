@@ -1098,20 +1098,6 @@ def _authorize_flat_call(
     return refused.get(0), roles.get(0, ())
 
 
-def _uninspected_answers(upstream_input: dict[str, Any] | None, mcp_server: str, pinned: str | None) -> Any:
-    """A refusal (a ``CallResult``) of answers no L7 rule reads yet (#2342), bound for an L7-governed server."""
-    from ..server.context import get_context
-    from ..server.tools.batch import CallResult
-
-    if not mrtr.carries_answers(upstream_input):
-        return None
-    group = _groups().get(mcp_server)
-    target = None if group is not None else get_context().get_mcp_server(mcp_server)
-    if not mrtr.answers_uninspected(target, group, pinned):
-        return None
-    return CallResult(index=0, call_id="", success=False, error=mrtr.UNINSPECTED_TEXT, error_type=mrtr.UNINSPECTED)
-
-
 def _answer(answer: dict[str, Any], relaying: bool, served_by: str) -> Any:
     """*answer* for the caller: an ``InputRequiredResult`` relayed, or refused to a 2025-11-25 caller (#2313)."""
     if relaying:
@@ -1355,7 +1341,6 @@ def register_flat_tool_handlers(mcp: FastMCP) -> None:
         # call takes here, and the call never reaches the executor.
         call_id = uuid.uuid4().hex[:12]
         refused, caller_roles = _authorize_flat_call(mcp_server_id, tool_name, call_id, mcp_ctx, identity)
-        refused = refused or _uninspected_answers(upstream_input, mcp_server_id, pinned)
         if refused is not None:
             note_failure(refused.error_type)
             return _failed_flat_result(refused.error, None, refused.refusal_meta)

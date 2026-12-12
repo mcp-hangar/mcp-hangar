@@ -113,6 +113,11 @@ class CallSpec:
     #: (#2313). Only that member is selected; None selects as the group does.
     pinned_member: str | None = None
 
+    @property
+    def input_responses(self) -> Any:
+        """A retry's ``inputResponses``, which the argument-level controls read too (#2342); else None."""
+        return (self.upstream_input or {}).get("inputResponses")
+
 
 @dataclass
 class RetryMetadata:
