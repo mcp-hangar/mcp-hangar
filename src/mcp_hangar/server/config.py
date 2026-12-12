@@ -626,13 +626,15 @@ class StoredServerPolicies:
 
 
 def _stamps_now(rows: list[Any], servers: dict[str, Any]) -> dict[str, str | None]:
-    """The stamp of the server *servers*, the file being put in force, declares under each stamped row's id (#2331).
+    """The stamp of the server *servers*, the file being put in force, declares for each stamped row (#2331).
+
+    Under the row's id, or a member row's member id (#2337).
 
     Read before the resolver lock is taken, as the rows are.
     """
-    from ..auth.policy_projection import declared_server_stamp
+    from ..auth.policy_projection import declared_row_stamp
 
-    return {row[1]: declared_server_stamp(row[1], servers) for row in rows if row[3] is not None}
+    return {row[1]: declared_row_stamp(row[0], row[1], servers) for row in rows if row[3] is not None}
 
 
 def _replay_stored_rows(rows: list[Any], stamps_now: dict[str, str | None]) -> None:

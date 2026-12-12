@@ -31,8 +31,21 @@ from mcp_hangar.logging_config import get_logger
 logger = get_logger(__name__)
 
 
-#: The scopes whose target is one server, so a row can name the server it was written for (#2331).
-_SERVER_SCOPES = ("provider", "mcp_server")
+#: The scopes whose target is one server, so a row can name the server it was written for (#2331):
+#: a server's own, and a group member's, which is a server (#2337).
+_SERVER_SCOPES = ("provider", "mcp_server", "member")
+
+
+def bound_server_id(scope: str, target_id: str) -> str | None:
+    """The id of the server a row of *scope*/*target_id* is written for, or None for a group's row (#2337).
+
+    A member's target is ``group_id:member_id``, and a member is the server of
+    its id. A group has no upstream, so its row names no server.
+    """
+    if scope == "member":
+        _, _, member_id = target_id.partition(":")
+        return member_id or target_id
+    return target_id if scope in _SERVER_SCOPES else None
 
 
 def server_stamp(mcp_server: Any) -> str:
@@ -71,6 +84,19 @@ def declared_server_stamp(mcp_server_id: str, servers: Mapping[str, Any] | None 
     return None if mcp_server is None else server_stamp(mcp_server)
 
 
+def declared_row_stamp(scope: str, target_id: str, servers: Mapping[str, Any] | None = None) -> str | None:
+    """The stamp a row of *scope*/*target_id* must carry to apply to what the file declares, or None (#2337)."""
+    mcp_server_id = bound_server_id(scope, target_id)
+    return None if mcp_server_id is None else declared_server_stamp(mcp_server_id, servers)
+
+
+def _lifted_patterns(declared: ToolAccessPolicy, row: ToolAccessPolicy) -> list[str]:
+    """The deny and approval patterns the file declares that *row* does not."""
+    return sorted(
+        (set(declared.deny_list) - set(row.deny_list)) | (set(declared.approval_list) - set(row.approval_list))
+    )
+
+
 def apply_stored_policy(
     resolver: ToolAccessResolver,
     scope: str,
@@ -88,9 +114,9 @@ def apply_stored_policy(
     A row written for another server is skipped, and the scope holds what it
     would with no row. A row that names no server, written before rows were
     stamped or for an id no server held, may only narrow what the file
-    declares for the id.
+    declares for the id. So may a group's row, which names no server (#2337).
     """
-    declared = resolver.declared_policy(scope, target_id) if scope in _SERVER_SCOPES else None
+    declared = resolver.declared_policy(scope, target_id)
     if scope in _SERVER_SCOPES and stamp is not None and stamp_now is not None and stamp != stamp_now:
         resolver.clear_stored_policy(scope, target_id)
         logger.warning(
@@ -103,6 +129,20 @@ def apply_stored_policy(
     if stamp is None and declared is not None:
         # The merge keeps the file's approval list, so nothing is carried after it.
         resolver.set_stored_policy(scope, target_id, ToolAccessPolicy.merge(declared, stored))
+        if scope not in _SERVER_SCOPES:
+            kept = _lifted_patterns(declared, stored)
+            widens_allow = bool(declared.allow_list) and not set(stored.allow_list) <= set(declared.allow_list)
+            if kept or widens_allow:
+                logger.warning(
+                    "tap_stored_group_policy_narrowed",
+                    scope=scope,
+                    target_id=target_id,
+                    kept_patterns=kept,
+                    kept_allow_list=widens_allow,
+                    detail="a group's row only narrows the policy the file declares for the group",
+                    hint="widen the group's policy in the configuration file",
+                )
+            return
         logger.warning(
             "tap_stored_policy_unstamped_narrowed",
             scope=scope,
@@ -123,10 +163,7 @@ def apply_stored_policy(
                 reason="stored_row_predates_approval_columns",
             )
     if declared is not None:
-        lifted = sorted(
-            (set(declared.deny_list) - set(policy.deny_list))
-            | (set(declared.approval_list) - set(policy.approval_list))
-        )
+        lifted = _lifted_patterns(declared, policy)
         if lifted:
             logger.warning(
                 "tap_stored_policy_lifts_declared_patterns", scope=scope, target_id=target_id, patterns=lifted
@@ -172,6 +209,6 @@ class ToolAccessPolicyProjection:
             event.target_id,
             stored,
             stamp=stamp,
-            stamp_now=declared_server_stamp(event.target_id),
+            stamp_now=declared_row_stamp(event.scope, event.target_id),
         )
         logger.info("tool_access_policy_applied", scope=event.scope, target_id=event.target_id)

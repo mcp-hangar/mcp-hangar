@@ -311,6 +311,7 @@ class TestSetToolAccessPolicyHandler:
         # No pre-existing policy: the handler reads the current one so a partial
         # update cannot drop approval_list (see SetToolAccessPolicyHandler).
         mock_resolver.get_configured_policy.return_value = None
+        mock_resolver.declared_policy.return_value = None  # the file declares no policy for the target
         with patch(
             "mcp_hangar.domain.services.tool_access_resolver.get_tool_access_resolver",
             return_value=mock_resolver,
@@ -342,6 +343,7 @@ class TestSetToolAccessPolicyHandler:
         # No pre-existing policy: the handler reads the current one so a partial
         # update cannot drop approval_list (see SetToolAccessPolicyHandler).
         mock_resolver.get_configured_policy.return_value = None
+        mock_resolver.declared_policy.return_value = None  # the file declares no policy for the target
         with patch(
             "mcp_hangar.domain.services.tool_access_resolver.get_tool_access_resolver",
             return_value=mock_resolver,
@@ -370,6 +372,7 @@ class TestSetToolAccessPolicyHandler:
         # No pre-existing policy: the handler reads the current one so a partial
         # update cannot drop approval_list (see SetToolAccessPolicyHandler).
         mock_resolver.get_configured_policy.return_value = None
+        mock_resolver.declared_policy.return_value = None  # the file declares no policy for the target
         with patch(
             "mcp_hangar.domain.services.tool_access_resolver.get_tool_access_resolver",
             return_value=mock_resolver,
@@ -399,6 +402,7 @@ class TestSetToolAccessPolicyHandler:
         # No pre-existing policy: the handler reads the current one so a partial
         # update cannot drop approval_list (see SetToolAccessPolicyHandler).
         mock_resolver.get_configured_policy.return_value = None
+        mock_resolver.declared_policy.return_value = None  # the file declares no policy for the target
         with patch(
             "mcp_hangar.domain.services.tool_access_resolver.get_tool_access_resolver",
             return_value=mock_resolver,
