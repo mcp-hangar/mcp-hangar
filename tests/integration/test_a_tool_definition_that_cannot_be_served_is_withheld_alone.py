@@ -23,10 +23,14 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any
 
 import pytest
 
+from mcp_hangar.application.queries import GetMcpServerQuery
+from mcp_hangar.application.queries.handlers import GetMcpServerHandler
 from mcp_hangar.application.read_models.tool_projection import ToolProjectionRegistry, get_tool_projection_registry
 from mcp_hangar.server.context import get_context
 
@@ -58,16 +62,22 @@ def _pin_as_served(tool: str) -> None:
     get_tool_projection_registry().adopt_config_overlays(staged, replace=True)
 
 
+@contextmanager
+def _details_answered() -> Iterator[None]:
+    """``hangar_details``'s query, answered by this gateway alone: the query bus outlives one."""
+    bus = get_context().query_bus
+    bus.unregister(GetMcpServerQuery)
+    bus.register(GetMcpServerQuery, GetMcpServerHandler(get_context().repository))
+    try:
+        yield
+    finally:
+        bus.unregister(GetMcpServerQuery)
+
+
 def test_a_lone_surrogate_in_a_name_is_withheld_and_every_listing_stays_up() -> None:
     """The name is hashed too: before the fix it stopped the refresh as a description does."""
-    from mcp_hangar.application.queries import GetMcpServerQuery
-    from mcp_hangar.application.queries.handlers import GetMcpServerHandler
-
     odd = "read_\ud800"
-    with front_door(TOOLS, topology="egress") as door:
-        ctx = get_context()
-        ctx.query_bus.unregister(GetMcpServerQuery)
-        ctx.query_bus.register(GetMcpServerQuery, GetMcpServerHandler(ctx.repository))
+    with front_door(TOOLS, topology="egress") as door, _details_answered():
         door.upstream.tools = (odd, PINNED, PLAIN)
         door.upstream.descriptions = {PLAIN: "Delete the item, reworded."}
         assert get_context().repository.get(SERVER).recheck_catalogue()
@@ -170,14 +180,7 @@ def test_a_cold_server_refuses_the_bad_tool_on_its_first_call(bad: dict[str, Any
 
 @pytest.mark.parametrize("bad", UNSERVABLE.values(), ids=UNSERVABLE.keys())
 def test_hangar_tools_and_hangar_details_stay_up_without_it(bad: dict[str, Any]) -> None:
-    from mcp_hangar.application.queries import GetMcpServerQuery
-    from mcp_hangar.application.queries.handlers import GetMcpServerHandler
-
-    with front_door(TOOLS, topology="egress") as door:
-        ctx = get_context()
-        # The query bus outlives one gateway: replace a handler bound to an earlier one.
-        ctx.query_bus.unregister(GetMcpServerQuery)
-        ctx.query_bus.register(GetMcpServerQuery, GetMcpServerHandler(ctx.repository))
+    with front_door(TOOLS, topology="egress") as door, _details_answered():
         _refresh(door, bad)
 
         listing = _structured(door.call(TENANT_A, "hangar_tools", {"mcp_server": SERVER}))
