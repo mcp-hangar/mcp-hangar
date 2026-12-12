@@ -66,13 +66,23 @@ def _sanitize(config: dict) -> dict:
             continue
         served[key] = redact_arguments({key: value})[key] if not isinstance(value, dict) else redact_arguments(value)
     # Header values by type, as `to_config_dict` serves the in-memory side, so the
-    # file's side of the diff matches it (#2393).
-    servers = served.get("mcp_servers")
-    if isinstance(servers, dict):
-        for spec in servers.values():
-            if isinstance(spec, dict) and isinstance(spec.get("http"), dict):
-                spec["http"] = redact_http_headers(spec["http"])
+    # file's side of the diff matches it (#2393). Every `http` block under
+    # `mcp_servers`, a group's inline member included.
+    _redact_upstream_headers(served.get("mcp_servers"))
     return served
+
+
+def _redact_upstream_headers(node: object) -> None:
+    """Redact, in place, the `headers` values of every `http` block at any depth of *node*."""
+    if isinstance(node, dict):
+        for key, value in node.items():
+            if key == "http" and isinstance(value, dict):
+                node[key] = redact_http_headers(value)
+            else:
+                _redact_upstream_headers(value)
+    elif isinstance(node, list):
+        for item in node:
+            _redact_upstream_headers(item)
 
 
 async def get_config(request: Request) -> HangarJSONResponse:

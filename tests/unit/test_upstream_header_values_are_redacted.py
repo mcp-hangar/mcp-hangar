@@ -120,3 +120,18 @@ def test_an_unchanged_file_with_headers_reports_no_diff(surfaces) -> None:
     body = client.get("/config/diff").json()
 
     assert body["has_diff"] is False, body["diff"]
+
+
+def test_an_inline_group_members_headers_are_redacted_on_the_files_side(surfaces) -> None:
+    client, path = surfaces
+    member = {"id": "member", "mode": "remote", "endpoint": ENDPOINT, "http": {"headers": {"X-Custom": LITERAL}}}
+    document = yaml.safe_load(path.read_text())
+    document["mcp_servers"]["pool"] = {"mode": "group", "members": [member]}
+    path.write_text(yaml.safe_dump(document))
+
+    response = client.get("/config/diff")
+
+    assert response.status_code == 200, response.text
+    assert LITERAL not in response.text
+    [served_member] = response.json()["on_disk"]["mcp_servers"]["pool"]["members"]
+    assert served_member["http"] == {"headers": {"X-Custom": "[REDACTED]"}}
