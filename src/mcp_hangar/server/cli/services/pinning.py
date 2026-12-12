@@ -21,6 +21,7 @@ from typing import Any
 
 import yaml
 
+from ....application.read_models.tool_projection import definition_fault, shown_name
 from ....domain.model.mcp_server import McpServer
 from ....domain.services.description_screen import DescriptionCue, screen_tool
 from ....domain.services.digest_computation import compute_tool_digest
@@ -43,6 +44,8 @@ class Observation:
     upstream: str | None = None
     #: `{tool: definition}` as served, for the description screen at first pin (#1803).
     definitions: dict[str, dict[str, Any]] = field(default_factory=dict)
+    #: `{tool: error type}` for each tool served whose definition cannot be served by the gateway (#2405).
+    skipped: dict[str, str] = field(default_factory=dict)
 
     @property
     def ok(self) -> bool:
@@ -77,18 +80,47 @@ def group_members(config: dict[str, Any]) -> dict[str, list[str]]:
     return members
 
 
-def digest_tools(mcp_server: McpServer) -> dict[str, str]:
-    """Digest every tool a started server is serving, as `{tool: sha256}`.
-
-    One line, shared with the `init` smoke test, so a pin written during setup
-    and a pin written by `mcp-hangar pin` cannot come from two canonicalizations.
-    """
-    return {schema.name: compute_tool_digest(schema.to_dict()).sha256 for schema in mcp_server.get_tool_schemas()}
-
-
 def tool_definitions(mcp_server: McpServer) -> dict[str, dict[str, Any]]:
-    """Every tool a started server is serving, as `{tool: definition}`, for `screen_first_pins`."""
-    return {schema.name: schema.to_dict() for schema in mcp_server.get_tool_schemas()}
+    """Every tool a started server is serving that the gateway can serve, as `{tool: definition}`.
+
+    A tool whose definition fails `definition_fault` is left out, as the gateway
+    withholds it (#2404): it is judged alone, and the server's other tools are
+    still read. `skipped_tools` names it.
+    """
+    definitions = {schema.name: schema.to_dict() for schema in mcp_server.get_tool_schemas()}
+    return {tool: definition for tool, definition in definitions.items() if definition_fault(definition) is None}
+
+
+def skipped_tools(mcp_server: McpServer) -> dict[str, str]:
+    """`{tool: error type}` for each tool `tool_definitions` leaves out (#2405)."""
+    faults = {schema.name: definition_fault(schema.to_dict()) for schema in mcp_server.get_tool_schemas()}
+    return {tool: fault for tool, fault in faults.items() if fault is not None}
+
+
+def digest_tools(mcp_server: McpServer) -> dict[str, str]:
+    """Digest every tool of `tool_definitions`, as `{tool: sha256}`.
+
+    Shared with the `init` smoke test, so a pin written during setup and a pin
+    written by `mcp-hangar pin` cannot come from two canonicalizations.
+    """
+    return {tool: compute_tool_digest(definition).sha256 for tool, definition in tool_definitions(mcp_server).items()}
+
+
+def describe_skipped(mcp_server_id: str, skipped: dict[str, str]) -> list[str]:
+    """One line per skipped tool, naming it and the error type, never its definition (#2405)."""
+    return [
+        f"{mcp_server_id}.{shown_name(tool)}: its definition cannot be served ({fault})"
+        for tool, fault in sorted(skipped.items())
+    ]
+
+
+def skipped_json(observations: list[Observation]) -> dict[str, dict[str, str]]:
+    """`{server: {tool: error type}}` for `--json`, each name as `shown_name` writes it."""
+    return {
+        o.mcp_server_id: {shown_name(tool): fault for tool, fault in sorted(o.skipped.items())}
+        for o in observations
+        if o.ok and o.skipped
+    }
 
 
 #: `{server: {tool: cues}}`, only for tools with at least one cue.
@@ -224,6 +256,7 @@ def _observe_one(mcp_server_id: str, spec: dict[str, Any], timeout_s: float) -> 
             digests=digest_tools(mcp_server),
             upstream=mcp_server.upstream_identity(),
             definitions=tool_definitions(mcp_server),
+            skipped=skipped_tools(mcp_server),
         )
     except Exception as exc:  # noqa: BLE001 -- one unreachable server must not hide the others
         return Observation(mcp_server_id, error=str(exc))
@@ -290,6 +323,8 @@ def find_drift(config: dict[str, Any], observations: list[Observation]) -> list[
             # The pins describe another upstream: none of them can be trusted for this one (#1802).
             drift.append(Drift(observation.mcp_server_id, UPSTREAM_DRIFT, bound, observation.upstream))
         for tool, expected in sorted(configured.items()):
+            if tool in observation.skipped:
+                continue  # served, but not comparable: reported as skipped, not as gone
             observed = observation.digests.get(tool)
             if observed != expected:
                 drift.append(Drift(observation.mcp_server_id, tool, expected, observed))
@@ -334,7 +369,7 @@ def _group_drift(
         for member in serving:
             if member.digests[tool] != expected:
                 drift.append(Drift(group_id, tool, expected, member.digests[tool], member=member.mcp_server_id))
-        if not serving and len(answered) == len(members):
+        if not serving and len(answered) == len(members) and not any(tool in o.skipped for o in answered):
             drift.append(Drift(group_id, tool, expected, None))
     return drift
 
@@ -345,6 +380,7 @@ def merge_pins(config: dict[str, Any], observations: list[Observation]) -> dict[
     Only servers that answered are touched, and only their `tool_projection.pins`
     key: a server that failed to start keeps whatever pin it had, because
     replacing it with nothing would silently unpin a tool the operator pinned.
+    For the same reason a skipped tool keeps its pin (#2405).
     """
     merged = dict(config)
     servers = dict(merged.get("mcp_servers") or {})
@@ -353,7 +389,9 @@ def merge_pins(config: dict[str, Any], observations: list[Observation]) -> dict[
             continue
         spec = dict(servers[observation.mcp_server_id])
         projection = dict(spec.get("tool_projection") or {})
-        projection["pins"] = dict(observation.digests)
+        previous = projection.get("pins")
+        kept = {t: pin for t, pin in previous.items() if t in observation.skipped} if isinstance(previous, dict) else {}
+        projection["pins"] = {**kept, **observation.digests}
         if observation.upstream is not None:
             # Binds the pins to where they were read from: they stop holding for a
             # server of the same name that points somewhere else (#1802).
