@@ -2,7 +2,7 @@
 #   docker build -t mcp-hangar .
 
 # Stage 1: Build the Python wheel
-FROM python:3.14-slim@sha256:a2b82f3c48559aa0a8446d9af49826b6e2b2016f4cd2afabfe6013ec53729170 AS py-builder
+FROM python:3.15-slim@sha256:08a4c22c92b79ec821a7ad49768480039ee5b7accac3955228e75366e30abc8e AS py-builder
 WORKDIR /app
 RUN pip install --no-cache-dir hatch
 COPY pyproject.toml README.md ./
@@ -10,7 +10,7 @@ COPY src/mcp_hangar ./src/mcp_hangar
 RUN hatch build
 
 # Stage 2: Final runtime image
-FROM python:3.14-slim@sha256:a2b82f3c48559aa0a8446d9af49826b6e2b2016f4cd2afabfe6013ec53729170
+FROM python:3.15-slim@sha256:08a4c22c92b79ec821a7ad49768480039ee5b7accac3955228e75366e30abc8e
 WORKDIR /app
 RUN useradd --create-home --shell /bin/bash hangar
 RUN mkdir -p /app/data && chown hangar:hangar /app/data
