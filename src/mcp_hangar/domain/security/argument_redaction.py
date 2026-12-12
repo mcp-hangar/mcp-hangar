@@ -90,6 +90,21 @@ def redact_arguments(arguments: dict[str, Any]) -> dict[str, Any]:
     return {key: ("[REDACTED]" if is_sensitive_key(key) else scrub(value, 1)) for key, value in arguments.items()}
 
 
+def redact_http_headers(http: dict[str, Any]) -> dict[str, Any]:
+    """A copy of an upstream `http` block with every `headers` value redacted, names kept (#2393).
+
+    A header value is secret by type (ADR-032 §6), so neither pass of
+    :func:`redact_arguments` decides it: `X-Custom` names nothing sensitive and
+    a static API key has no recognisable shape. A `headers` value that is not a
+    mapping is replaced whole.
+    """
+    block = dict(http)
+    if "headers" in block:
+        headers = block["headers"]
+        block["headers"] = dict.fromkeys(headers, "[REDACTED]") if isinstance(headers, dict) else "[REDACTED]"
+    return block
+
+
 def hash_arguments(arguments: dict[str, Any]) -> str:
     """SHA-256 over the RAW arguments, for the dispatch-time integrity check.
 

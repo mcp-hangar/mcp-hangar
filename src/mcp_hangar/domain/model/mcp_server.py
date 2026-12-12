@@ -61,7 +61,7 @@ from ..exceptions import (
     ToolNotFoundError,
     UpstreamPeerKeyMismatchError,
 )
-from ..security.argument_redaction import redact_arguments
+from ..security.argument_redaction import redact_arguments, redact_http_headers
 from ..services.error_diagnostics import collect_startup_diagnostics
 from ..value_objects import CorrelationId, HealthCheckInterval, IdleTTL, McpServerId, McpServerMode, McpServerState
 from ..value_objects.capabilities import McpServerCapabilities, ViolationSeverity, ViolationType
@@ -2891,7 +2891,9 @@ class McpServer(AggregateRoot):
         them (`GITHUB_TOKEN: ${GITHUB_TOKEN}`, resolved by the time it reaches
         this aggregate). A principal with a custom `config:read` role -- the
         GitOps drift bot, the config reviewer -- got the resolved value in
-        YAML (#1169).
+        YAML (#1169). Every value of a remote server's `http.headers` is
+        redacted as well, whatever the header is called; the names are kept
+        (#2393).
 
         Returns:
             Dictionary of mcp_server configuration fields, omitting optional
@@ -2926,7 +2928,7 @@ class McpServer(AggregateRoot):
             if self._tls_config:
                 spec["tls"] = dict(self._tls_config)
             if self._http_config:
-                spec["http"] = dict(self._http_config)
+                spec["http"] = redact_http_headers(self._http_config)
         return spec
 
     def _record_event(self, event: Any) -> None:
