@@ -17,6 +17,7 @@ from mcp_hangar.domain.contracts.validator import (
     _INT32_MIN,
     ValidationContext,
     ValidationResult,
+    inspects_input_responses,
 )
 from mcp_hangar.logging_config import get_logger
 
@@ -62,7 +63,8 @@ class ValidatorPipeline:
     def execute(self, context: ValidationContext) -> ValidationResult:
         """Run all applicable validators; allow only if none enforce a denial.
 
-        Returns allow if no validators apply.
+        Returns allow if no validators apply. A pass over a retry's answers
+        runs only the validators that opted in to them (#2342).
         """
         if self._dirty:
             self._sorted = [v for _, v in sorted(self._validators, key=lambda pair: (pair[1].priority_hint, pair[0]))]
@@ -70,6 +72,8 @@ class ValidatorPipeline:
 
         for validator in self._sorted:
             if context.method not in validator.applies_to:
+                continue
+            if context.part == "inputResponses" and not inspects_input_responses(validator):
                 continue
             try:
                 result = validator.validate(context)

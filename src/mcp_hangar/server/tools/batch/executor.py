@@ -29,7 +29,7 @@ from ....application.services.validator_pipeline import ValidatorPipeline
 from ....application.tasks.tool_pin_context import CurrentToolPin, get_current_tool_pin, set_current_tool_pin
 from ....context import bind_routing_headers, get_identity_context, identity_context_var, release_routing_headers
 from ....domain.contracts.mutator import MutationContext
-from ....domain.contracts.validator import ValidationContext
+from ....domain.contracts.validator import Part, ValidationContext
 from ....domain.events import (
     BatchCallCompleted,
     BatchInvocationCompleted,
@@ -1119,7 +1119,9 @@ class BatchExecutor:
         # Same inputs as the aggregate's own evaluation (#1058): a header
         # selector that routes a call to approval there must route it here, or
         # the gate is skipped and the aggregate refuses instead of asking.
-        decision = evaluate(call.tool, call.arguments or {}, policy, get_routing_headers())
+        decision = evaluate(
+            call.tool, call.arguments or {}, policy, get_routing_headers(), input_responses=call.input_responses
+        )
         if decision.action is ToolAction.REQUIRE_APPROVAL:
             return "; ".join(decision.reasons) or "matched a requireApproval rule"
         return None
@@ -1426,22 +1428,26 @@ class BatchExecutor:
         Returns None if the call is allowed (continue execution). Returns a
         CallResult if a validator denied the call.
         """
-        ctx = ValidationContext(
-            method="tools/call",
-            direction="request",
-            payload={"name": call.tool, "arguments": call.arguments or {}},
-            correlation_id=call.call_id,
-        )
-        result = self._validator_pipeline.execute(ctx)
-        if not result.allowed:
-            return CallResult(
-                index=call.index,
-                call_id=call.call_id,
-                success=False,
-                error=result.reason or "Denied by validator",
-                error_type="ValidatorDenied",
-                elapsed_ms=0,
+        payload = {"name": call.tool, "arguments": call.arguments or {}}
+        passes: list[tuple[Part, dict[str, Any]]] = [("arguments", payload)]
+        # A retry's answers get a pass of their own, for the validators that
+        # opted in, over the request as sent upstream (#2342).
+        if call.input_responses is not None:
+            passes.append(("inputResponses", {**payload, "inputResponses": call.input_responses}))
+        for part, body in passes:
+            ctx = ValidationContext(
+                method="tools/call", direction="request", payload=body, correlation_id=call.call_id, part=part
             )
+            result = self._validator_pipeline.execute(ctx)
+            if not result.allowed:
+                return CallResult(
+                    index=call.index,
+                    call_id=call.call_id,
+                    success=False,
+                    error=result.reason or "Denied by validator",
+                    error_type="ValidatorDenied",
+                    elapsed_ms=0,
+                )
         return None
 
     def _mutate(
@@ -1450,6 +1456,7 @@ class BatchExecutor:
         direction: Literal["request", "response"],
         payload: dict[str, Any],
         correlation_id: str,
+        part: Part = "arguments",
     ) -> dict[str, Any]:
         """Run the interceptor MutatorPipeline over a tool-call payload.
 
@@ -1463,14 +1470,23 @@ class BatchExecutor:
             direction=direction,
             payload=payload,
             correlation_id=correlation_id,
+            part=part,
         )
         started = time.perf_counter()
         result = self._mutator_pipeline.execute(ctx)
         # Only a pipeline with a mutator for this method is observed: otherwise
         # none ran, and an event on every call saying so would be noise (#1298).
-        if self._mutator_pipeline.has_mutators_for(method):
+        if self._mutator_pipeline.has_mutators_for(method, part):
             record_mutation(direction, result.changed, round((time.perf_counter() - started) * 1000, 3))
         return result.payload
+
+    def _mutated_upstream_input(self, call: CallSpec) -> dict[str, Any] | None:
+        """What a retry sends upstream besides its arguments, its answers through the opted-in mutators (#2342)."""
+        answers = call.input_responses
+        if call.upstream_input is None or not isinstance(answers, dict):
+            return call.upstream_input
+        mutated = self._mutate("tools/call", "request", answers, call.call_id, part="inputResponses")
+        return {**call.upstream_input, "inputResponses": mutated}
 
     def execute(  # noqa: C901 -- baseline CC=17; split before extending
         self,
@@ -2657,7 +2673,10 @@ class BatchExecutor:
 
             if policy.mode is not PolicyMode.ENFORCE:
                 return False
-            action = evaluate(p.call.tool, p.call.arguments or {}, policy, get_routing_headers()).action
+            headers = get_routing_headers()
+            action = evaluate(
+                p.call.tool, p.call.arguments or {}, policy, headers, input_responses=p.call.input_responses
+            ).action
         except Exception:  # noqa: BLE001 -- a prediction must never decide the call: start as before
             return False
         if action is ToolAction.DENY:
@@ -2911,6 +2930,7 @@ class BatchExecutor:
         # once, before dispatch (and before any retry). Empty pipeline (default)
         # returns the arguments unchanged, preserving current behavior.
         mutated_arguments = self._mutate("tools/call", "request", call.arguments or {}, call.call_id)
+        mutated_upstream_input = self._mutated_upstream_input(call)
 
         # Which attempt is running, so each `command.send` span says which one it
         # is (#1287). A list, not an int, because `do_invoke` closes over it.
@@ -2940,7 +2960,7 @@ class BatchExecutor:
                     # What the caller named, so the call's audit record is
                     # keyed on the group and not the member (#1594).
                     logical_target=call.mcp_server,
-                    upstream_input=call.upstream_input,
+                    upstream_input=mutated_upstream_input,
                 )
                 l7_holder[0] = L7VerdictHolder()
                 with holding_l7_verdict(l7_holder[0]):

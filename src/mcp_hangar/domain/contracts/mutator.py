@@ -9,6 +9,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Literal, Protocol, runtime_checkable
 
+from .validator import Part
+
 
 @dataclass(frozen=True)
 class MutationContext:
@@ -19,12 +21,16 @@ class MutationContext:
         direction: Whether this is a request or response payload.
         payload: The JSON-serializable payload to potentially mutate.
         correlation_id: Request correlation ID for audit trail linkage.
+        part: What the payload is. ``arguments`` for the call's arguments;
+            ``inputResponses`` for a SEP-2322 retry's answers, passed only to a
+            mutator that opts in (#2342).
     """
 
     method: str
     direction: Literal["request", "response"]
     payload: dict[str, Any]
     correlation_id: str
+    part: Part = "arguments"
 
     def __post_init__(self) -> None:
         if not self.method:

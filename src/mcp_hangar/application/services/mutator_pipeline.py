@@ -9,12 +9,18 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from mcp_hangar.domain.contracts.mutator import _INT32_MAX, _INT32_MIN, MutationContext, MutationResult
+from mcp_hangar.domain.contracts.validator import Part, inspects_input_responses
 from mcp_hangar.logging_config import get_logger
 
 if TYPE_CHECKING:
     from mcp_hangar.domain.contracts.mutator import IMutator
 
 logger = get_logger(__name__)
+
+
+def _applies(mutator: IMutator, method: str, part: Part) -> bool:
+    """Whether *mutator* runs for *method*; a retry's answers only reach one that opted in (#2342)."""
+    return method in mutator.applies_to and (part == "arguments" or inspects_input_responses(mutator))
 
 
 class MutatorPipeline:
@@ -48,18 +54,19 @@ class MutatorPipeline:
             index=idx,
         )
 
-    def has_mutators_for(self, method: str) -> bool:
-        """Whether a registered mutator applies to `method`; the default pipeline has none.
+    def has_mutators_for(self, method: str, part: Part = "arguments") -> bool:
+        """Whether a registered mutator applies to `method` and `part`; the default pipeline has none.
 
         The same test `execute` uses to pick mutators, so it is true exactly when
-        `execute` would run at least one mutator for that method.
+        `execute` would run at least one mutator for that method and part.
         """
-        return any(method in mutator.applies_to for _, mutator in self._mutators)
+        return any(_applies(mutator, method, part) for _, mutator in self._mutators)
 
     def execute(self, context: MutationContext) -> MutationResult:
         """Run all applicable mutators sequentially.
 
-        Returns identity (unchanged payload) if no mutators apply.
+        Returns identity (unchanged payload) if no mutators apply. A retry's
+        answers are passed only to the mutators that opted in to them (#2342).
         """
         if self._dirty:
             self._sorted = [m for _, m in sorted(self._mutators, key=lambda pair: (pair[1].priority_hint, pair[0]))]
@@ -69,13 +76,14 @@ class MutatorPipeline:
         any_changed = False
 
         for mutator in self._sorted:
-            if context.method not in mutator.applies_to:
+            if not _applies(mutator, context.method, context.part):
                 continue
             step_ctx = MutationContext(
                 method=context.method,
                 direction=context.direction,
                 payload=current_payload,
                 correlation_id=context.correlation_id,
+                part=context.part,
             )
             result = mutator.mutate(step_ctx)
             if result.changed:

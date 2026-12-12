@@ -10,9 +10,10 @@ relayed and every state is refused. The key is per process: a retry on another
 replica, or after a restart, is refused. A state is not single-use within its TTL.
 
 A ``tools/call`` retry passes every gate again (access, withdrawal, pins,
-digest, approval). No argument-level control reads ``inputResponses`` yet
-(#2342), so a call carrying them is refused before dispatch where an L7 egress
-policy, in either mode, governs a server it may reach. A 2025-11-25 caller,
+digest, approval), and the argument-level controls read its ``inputResponses``
+with its arguments (#2342): validators and mutators that opt in, the payload
+size limits and the L7 secret scan. ``Mcp-Param-*`` headers mirror arguments
+only, so neither mirroring nor a header selector reads an answer. A 2025-11-25 caller,
 whose revision has no ``InputRequiredResult``, gets an error that says so
 (decision on #2313).
 """
@@ -40,14 +41,6 @@ UNSUPPORTED = "input_required_unsupported"
 UNSUPPORTED_TEXT = (
     "The upstream needs input from the client to answer this call, and protocol revision 2025-11-25 "
     "cannot carry that request through this gateway. Call it with protocol revision 2026-07-28."
-)
-
-#: The log reason, and the text, of a retry refused because an L7 egress policy
-#: governs a server it may reach and no L7 rule reads ``inputResponses`` yet.
-UNINSPECTED = "input_responses_uninspected"
-UNINSPECTED_TEXT = (
-    "This tool is governed by an egress policy that does not inspect inputResponses yet, "
-    "so a call that carries them is refused and did not reach the upstream."
 )
 
 _ENVELOPE = "io.mcp-hangar/requestState"
@@ -158,17 +151,3 @@ def relayed(result: dict[str, Any], served_by: str) -> Any:
         return InputRequiredResult.model_validate(answer)
     except ValidationError:
         return result
-
-
-def carries_answers(upstream_input: dict[str, Any] | None) -> bool:
-    """Whether a call carries ``inputResponses`` to the upstream."""
-    return bool(upstream_input) and "inputResponses" in (upstream_input or {})
-
-
-def answers_uninspected(target: Any, group: Any, pinned: str | None) -> bool:
-    """Whether the pinned member, else any member of *group*, else *target* has an L7 egress policy."""
-    if group is not None:
-        servers = [m.mcp_server for m in group.members if pinned is None or m.mcp_server.id.value == pinned]
-    else:
-        servers = [target]
-    return any(getattr(server, "l7_policy", None) is not None for server in servers)
