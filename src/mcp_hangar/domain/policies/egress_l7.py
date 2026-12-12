@@ -8,7 +8,8 @@ module enforces the L7 semantics *on the connections Hangar already proxies*:
   / require-approval, with a policy-level default action for names no rule
   matches.
 - **Argument scanning** -- deterministic secret-pattern detection and a payload
-  size limit on tool-call arguments.
+  size limit on tool-call arguments, and on a SEP-2322 retry's
+  ``inputResponses`` with them (#2342).
 
 It is intentionally **pure and deterministic**: no I/O, no ML, no heuristics
 that need tuning. Full DLP and ML-based classification are explicit non-goals
@@ -467,13 +468,20 @@ def _serialize_arguments(arguments: Any) -> str | None:
 
 #: The violation `scan_arguments` reports for arguments it could not serialize.
 _UNSERIALIZABLE = "arguments could not be serialized for policy inspection"
+#: The same, for a SEP-2322 retry's answers (#2342).
+_UNSERIALIZABLE_ANSWERS = "inputResponses could not be serialized for policy inspection"
 
 
-def scan_arguments(arguments: Any, rules: ArgumentRules) -> list[str]:
-    """Return a list of violation reasons for a tool call's arguments.
+def scan_arguments(arguments: Any, rules: ArgumentRules, input_responses: Any = None) -> list[str]:
+    """Return a list of violation reasons for a tool call's arguments, and a retry's answers.
 
     Empty list means the arguments are clean. Arguments that cannot be
     serialized for inspection fail closed (a violation).
+
+    A SEP-2322 retry's ``inputResponses`` are scanned with the same secret
+    patterns, each violation naming the part it was found in, and count against
+    the same ``max_payload_bytes`` as the arguments: one budget for what the
+    upstream receives (#2342). ``None`` means the call carries no answers.
 
     Unknown secret-pattern group names are skipped here, but that is a residual
     safety net rather than the contract: ``L7Policy.from_dict`` rejects a policy
@@ -486,23 +494,31 @@ def scan_arguments(arguments: Any, rules: ArgumentRules) -> list[str]:
     if not rules.secret_patterns and rules.max_payload_bytes is None:
         return []
 
-    payload = _serialize_arguments(arguments)
-    if payload is None:
-        return [_UNSERIALIZABLE]
+    parts = [("arguments", arguments, _UNSERIALIZABLE)]
+    if input_responses is not None:
+        parts.append(("inputResponses", input_responses, _UNSERIALIZABLE_ANSWERS))
+    serialized: list[tuple[str, str]] = []
+    for label, value, unserializable in parts:
+        payload = _serialize_arguments(value)
+        if payload is None:
+            return [unserializable]
+        serialized.append((label, payload))
 
     violations: list[str] = []
 
     if rules.max_payload_bytes is not None:
-        size = len(payload.encode("utf-8"))
+        size = sum(len(payload.encode("utf-8")) for _, payload in serialized)
         if size > rules.max_payload_bytes:
-            violations.append(f"argument payload {size} bytes exceeds limit of {rules.max_payload_bytes}")
+            what = "argument payload" if input_responses is None else "argument payload with inputResponses"
+            violations.append(f"{what} {size} bytes exceeds limit of {rules.max_payload_bytes}")
 
     for group in rules.secret_patterns:
         patterns = SECRET_PATTERN_GROUPS.get(group)
         if not patterns:
             continue
-        if any(p.search(payload) for p in patterns):
-            violations.append(f"arguments contain a secret matching {group!r}")
+        for label, payload in serialized:
+            if any(p.search(payload) for p in patterns):
+                violations.append(f"{label} contain a secret matching {group!r}")
 
     return violations
 
@@ -512,8 +528,16 @@ def evaluate(
     arguments: Any,
     policy: L7Policy,
     headers: Mapping[str, str] | None = None,
+    *,
+    input_responses: Any = None,
 ) -> Decision:
     """Evaluate a full tool call against a policy.
+
+    ``input_responses`` are a SEP-2322 retry's answers, which the argument rules
+    read too (#2342); ``None`` on a call that carries none. Header selectors do
+    not read them: SEP-2243 mirrors only ``inputSchema`` properties into
+    ``Mcp-Param-*`` headers, an answer has no such schema, and the retry's
+    arguments, which the headers mirror, are bound by its sealed state.
 
     A secret or oversized payload in the arguments DENIES the call even when the
     tool itself would be allowed or gated for approval -- deny always wins.
@@ -549,8 +573,8 @@ def evaluate(
     inspection_failed = False
     if action is not ToolAction.DENY:
         try:
-            violations = scan_arguments(arguments, policy.arguments)
-            inspection_failed = _UNSERIALIZABLE in violations
+            violations = scan_arguments(arguments, policy.arguments, input_responses)
+            inspection_failed = bool({_UNSERIALIZABLE, _UNSERIALIZABLE_ANSWERS} & set(violations))
         except Exception as exc:  # noqa: BLE001 -- see below
             # This function is total by contract. A tool call that cannot be
             # inspected must end in a verdict the caller can act on, because

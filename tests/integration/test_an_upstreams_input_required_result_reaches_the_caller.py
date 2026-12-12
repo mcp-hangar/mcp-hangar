@@ -226,28 +226,80 @@ def test_a_legacy_prompt_caller_gets_an_error_that_says_why() -> None:
         assert payload["error"]["message"] == UNSUPPORTED_TEXT, payload
 
 
-def test_answers_bound_for_a_server_an_egress_policy_governs_are_refused() -> None:
-    """The owner's decision on #2313: no L7 rule reads inputResponses yet, so they do not pass one."""
-    from mcp_hangar.domain.policies.egress_l7 import L7Policy, PolicyMode, ToolAction
-    from mcp_hangar.fastmcp_server.input_required_relay import UNINSPECTED_TEXT
+#: A JWT-shaped value, which the L7 ``jwt`` secret-pattern group matches.
+JWT = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ0ZXN0In0.c2lnbmF0dXJlLXZhbHVl"
+SECRET_ANSWER = {"action": "accept", "content": {"item": JWT}}
+
+
+def _retry_with(door: Any, state: Any, answer: dict[str, Any]) -> Any:
+    params = {"name": TOOL, "arguments": {}, "inputResponses": {"q": answer}, "requestState": state}
+    return jsonrpc(door.post(TENANT_A, "tools/call", params))
+
+
+def test_an_egress_policy_reads_the_answers_and_passes_the_ones_it_allows() -> None:
+    """#2342 lifts the #2313 refusal: the L7 scan reads inputResponses, in Enforce and in Audit."""
+    from mcp_hangar.domain.policies.egress_l7 import ArgumentRules, L7Policy, PolicyMode, ToolAction
     from mcp_hangar.server.context import get_context
     from tests.integration._front_door_harness import SERVER
 
     for mode in (PolicyMode.ENFORCE, PolicyMode.AUDIT):
         with _door() as door:
-            server = get_context().get_mcp_server(SERVER)
-            server.set_l7_policy(L7Policy(default_action=ToolAction.ALLOW, mode=mode))
-            sealed = _input_required(door)["requestState"]  # asking is not refused
+            policy = L7Policy(
+                arguments=ArgumentRules(secret_patterns=("jwt",)), default_action=ToolAction.ALLOW, mode=mode
+            )
+            get_context().get_mcp_server(SERVER).set_l7_policy(policy)
+
+            allowed = _retry_with(door, _input_required(door)["requestState"], ANSWER)
+            assert allowed["result"].get("isError") is not True, allowed
+            assert door.upstream.received[-1]["inputResponses"] == {"q": ANSWER}
+
             before = len(door.upstream.received)
+            secret = _retry_with(door, _input_required(door)["requestState"], SECRET_ANSWER)
+            if mode is PolicyMode.ENFORCE:
+                assert secret["result"]["isError"] is True, secret
+                assert secret["result"]["content"][0]["text"].startswith("Refused by MCP Hangar (l7): deny")
+                # Only the first round reached the upstream; the retry did not.
+                assert len(door.upstream.received) == before + 1
+                assert JWT not in json.dumps(door.upstream.received[-1])
+            else:
+                assert secret["result"].get("isError") is not True, secret
+                assert door.upstream.received[-1]["inputResponses"] == {"q": SECRET_ANSWER}
 
-            payload = jsonrpc(_retry(door, TENANT_A, sealed))
 
-            assert payload["result"]["isError"] is True, payload
-            assert payload["result"]["content"][0]["text"] == UNINSPECTED_TEXT
-            assert len(door.upstream.received) == before
-            # A retry with the state alone carries no answer nobody read.
-            state_only = {"name": TOOL, "arguments": {}, "requestState": sealed}
-            assert not jsonrpc(door.post(TENANT_A, "tools/call", state_only))["result"].get("isError")
+def test_the_l7_size_limit_counts_the_answers() -> None:
+    from mcp_hangar.domain.policies.egress_l7 import ArgumentRules, L7Policy, ToolAction
+    from mcp_hangar.server.context import get_context
+    from tests.integration._front_door_harness import SERVER
+
+    with _door() as door:
+        # Room for the empty arguments, not for the arguments and the answer.
+        policy = L7Policy(arguments=ArgumentRules(max_payload_bytes=16), default_action=ToolAction.ALLOW)
+        get_context().get_mcp_server(SERVER).set_l7_policy(policy)
+        before = len(door.upstream.received)
+
+        state = _input_required(door)["requestState"]
+        payload = _retry_with(door, state, ANSWER)
+
+        assert payload["result"]["isError"] is True, payload
+        assert payload["result"]["content"][0]["text"].startswith("Refused by MCP Hangar (l7): deny")
+        assert len(door.upstream.received) == before + 1
+
+
+def test_the_payload_size_validator_counts_the_answers() -> None:
+    from mcp_hangar.server.tools.batch import configure_interceptors
+
+    with _door() as door:
+        configure_interceptors([{"type": "payload_size", "max_bytes": 64}])
+        try:
+            first = _input_required(door)  # name and empty arguments fit
+            before = len(door.upstream.received)
+            payload = _retry_with(door, first["requestState"], {"action": "accept", "content": {"item": "x" * 64}})
+        finally:
+            configure_interceptors(None)
+
+        assert payload["result"]["isError"] is True, payload
+        assert "exceeds cap 64" in payload["result"]["content"][0]["text"]
+        assert len(door.upstream.received) == before
 
 
 def test_a_prompt_that_asks_for_input_is_relayed_and_its_retry_reaches_the_upstream() -> None:

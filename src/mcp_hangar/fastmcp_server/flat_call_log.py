@@ -130,8 +130,6 @@ DENIAL_CODES = SESSION_REFUSALS | frozenset(
         "TenantQuotaExceeded",
         # The upstream's TLS key is not in its key list (ADR-030 §5).
         "UpstreamPeerKeyMismatchError",
-        # Answers no L7 rule reads yet, bound for a server a policy governs (#2313).
-        "input_responses_uninspected",
     }
 )
 
