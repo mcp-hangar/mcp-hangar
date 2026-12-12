@@ -14,7 +14,7 @@ import contextvars
 import threading
 import time
 import uuid
-from collections.abc import Coroutine
+from collections.abc import Callable, Coroutine
 from concurrent.futures import Future, ThreadPoolExecutor, as_completed
 from contextlib import ExitStack
 from dataclasses import dataclass, replace
@@ -315,6 +315,75 @@ def _run_approval_coroutine(coro: Coroutine[Any, Any, _T]) -> _T:
     """
     with asyncio.Runner(loop_factory=asyncio.new_event_loop) as runner:
         return runner.run(coro)
+
+
+class _LoneCallThreads:
+    """Kept worker threads for batches of one call, one call per thread at a time (#2347).
+
+    A batch of one call is every front-door `tools/call`. Each used to build
+    a ThreadPoolExecutor and start its thread, then discard both. Here the
+    one-thread pool is kept and lent to the next lone call instead.
+
+    `submit` never queues a call behind another: a thread is lent to one call
+    until that call's future is done, and when *limit* threads are all lent it
+    returns None, and the batch builds a pool of its own as before. So a call
+    held for approval, or left running by an abandoned batch (#2097), delays
+    no other call. *limit* bounds only how many threads are kept.
+
+    The batch still waits on the call's future from its own thread, so the
+    global timeout, the abandonment and fail-fast are what they were. What a
+    kept thread carries from one call to the next is its thread-local state;
+    context variables are still copied per call by the caller. A stop ends the
+    idle ones (`release_idle`).
+    """
+
+    def __init__(self, limit: int) -> None:
+        self._limit = limit
+        self._lock = threading.Lock()
+        self._idle: list[ThreadPoolExecutor] = []
+        self._threads = 0
+
+    def submit(self, fn: Callable[..., _T], /, *args: Any) -> Future[_T] | None:
+        """Run *fn* on a kept thread; None when every one of them is lent."""
+        with self._lock:
+            if self._idle:
+                # The one lent last: its per-thread caches are the warmest.
+                thread = self._idle.pop()
+            elif self._threads < self._limit:
+                thread = ThreadPoolExecutor(max_workers=1, thread_name_prefix="hangar-lone-call")
+                self._threads += 1
+            else:
+                return None
+        try:
+            future = thread.submit(fn, *args)
+        except BaseException:
+            self._give_back(thread)
+            raise
+        future.add_done_callback(lambda _done: self._give_back(thread))
+        return future
+
+    def _give_back(self, thread: ThreadPoolExecutor) -> None:
+        with self._lock:
+            self._idle.append(thread)
+
+    def release_idle(self) -> None:
+        """End every thread not lent to a call, and wait for it; the next lone call starts one again."""
+        with self._lock:
+            idle, self._idle = self._idle, []
+            self._threads -= len(idle)
+        for thread in idle:
+            thread.shutdown()
+
+
+#: As many as anyio's default worker pool, which a front-door call arrives on.
+_LONE_CALL_THREADS = 40
+
+_lone_call_threads = _LoneCallThreads(_LONE_CALL_THREADS)
+
+
+def release_idle_lone_call_threads() -> None:
+    """End the kept threads no call is running on. For a stop, and for a test that counts threads."""
+    _lone_call_threads.release_idle()
 
 
 #: Sentinel: "not looked up yet", distinct from a genuine "no such projection".
@@ -945,6 +1014,7 @@ class BatchExecutor:
     Uses a two-level concurrency model:
     1. ThreadPoolExecutor(max_workers=N) provides per-batch thread management.
        N is the effective batch concurrency: min(user_param, global_limit).
+       A batch of one call borrows a kept thread instead (`_LoneCallThreads`).
     2. ConcurrencyManager provides cross-batch, system-wide concurrency control
        via global and per-mcp_server semaphores.
 
@@ -1541,21 +1611,29 @@ class BatchExecutor:
                 # cannot be entered by more than one thread simultaneously.
                 # Not a `with`: leaving one waits for every call, and an
                 # abandoned batch must not wait for the upstream (#2097).
-                executor = ThreadPoolExecutor(max_workers=effective_workers)
+                # A lone call, which is every front-door `tools/call`, borrows
+                # a kept thread instead of starting a pool of its own (#2347).
+                executor: ThreadPoolExecutor | None = None
                 futures: dict[Future[CallResult], int] = {}
+
+                def submit_to(submit: Callable[..., Future[CallResult] | None], call: CallSpec) -> Any:
+                    return submit(
+                        contextvars.copy_context().run,
+                        self._execute_call,
+                        call,
+                        cancel_event,
+                        global_timeout,
+                        start_time,
+                        request_ctx,
+                    )
+
                 try:
-                    futures = {
-                        executor.submit(
-                            contextvars.copy_context().run,
-                            self._execute_call,
-                            call,
-                            cancel_event,
-                            global_timeout,
-                            start_time,
-                            request_ctx,
-                        ): call.index
-                        for call in calls
-                    }
+                    lone = submit_to(_lone_call_threads.submit, calls[0]) if len(calls) == 1 else None
+                    if lone is not None:
+                        futures = {lone: calls[0].index}
+                    else:
+                        executor = ThreadPoolExecutor(max_workers=effective_workers)
+                        futures = {submit_to(executor.submit, call): call.index for call in calls}
 
                     # The abandonment signal is waited on with the calls, so
                     # the loop ends once every call is in -- at once for none.
@@ -1645,7 +1723,13 @@ class BatchExecutor:
                     # keeps its thread until the upstream answers or its server is
                     # stopped.
                     abandoned = abandoned or wait_unless_abandoned(futures, abandon_signal)
-                    executor.shutdown(wait=not abandoned, cancel_futures=abandoned)
+                    if executor is not None:
+                        executor.shutdown(wait=not abandoned, cancel_futures=abandoned)
+                    elif abandoned:
+                        # What `cancel_futures` does for a pool of the batch's
+                        # own: a call that has not started never starts.
+                        for future in futures:
+                            future.cancel()
 
                 # After the ThreadPoolExecutor context manager exits (shutdown(wait=True)),
                 # some futures may have completed after as_completed timed out (e.g.

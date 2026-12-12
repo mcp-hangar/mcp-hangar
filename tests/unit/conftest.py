@@ -24,6 +24,11 @@ _ALLOWED_THREAD_PREFIXES = (
     # joins them at exit, before the interpreter finalizes, so they never race
     # stderr. Nothing stops them earlier because they belong to the process.
     "approval-publish_",
+    # `server/tools/batch/executor.py` keeps the threads batches of one call
+    # run on (#2347): one-thread `concurrent.futures` pools, kept for the
+    # process and idle between calls, ended by `ApplicationContext.shutdown`
+    # and otherwise woken and joined at exit the same way.
+    "hangar-lone-call_",
 )
 
 

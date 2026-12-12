@@ -133,16 +133,27 @@ def test_tools_list_through_the_entry_shows_the_moved_servers_tools(machine) -> 
     from mcp.client.stdio import stdio_client
 
     entry = _servers(machine["project"] / ".mcp.json")[HANGAR_ENTRY_NAME]
+    moved = {"alpha_echo", "beta_echo", "gamma_echo", "delta_echo"}
 
     async def tools() -> list[str]:
         params = StdioServerParameters(command=entry["command"], args=entry["args"], env={"HOME": str(machine["home"])})
         async with stdio_client(params) as (read, write):
             async with ClientSession(read, write) as session:
                 await session.initialize()
-                return [tool.name for tool in (await session.list_tools()).tools]
+                # The entry warms its servers after it starts serving, and a
+                # listing during that is answered with those warmed so far
+                # (`catalogue_warmup`); a client re-lists on `tools/list_changed`.
+                # So list until the four are there, as that client ends up doing.
+                clock = asyncio.get_running_loop()
+                give_up = clock.time() + 90
+                while True:
+                    names = [tool.name for tool in (await session.list_tools()).tools]
+                    if moved <= set(names) or clock.time() > give_up:
+                        return names
+                    await asyncio.sleep(0.2)
 
     names = asyncio.run(asyncio.wait_for(tools(), timeout=120))
-    assert {"alpha_echo", "beta_echo", "gamma_echo", "delta_echo"} <= set(names), names
+    assert moved <= set(names), names
 
 
 def test_the_opt_out_prompt_leaves_the_unchecked_servers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

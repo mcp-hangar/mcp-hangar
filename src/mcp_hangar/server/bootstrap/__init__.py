@@ -173,6 +173,12 @@ class ApplicationContext:
                     error=str(e),
                 )
 
+        # The threads kept for batches of one call (#2347): idle once the
+        # servers are stopped, and nothing else would end them before exit.
+        from ..tools.batch.executor import release_idle_lone_call_threads
+
+        release_idle_lone_call_threads()
+
         # Shutdown observability (tracing, audit export)
         shutdown_observability()
 

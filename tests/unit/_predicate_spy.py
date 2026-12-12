@@ -20,6 +20,7 @@ from contextlib import contextmanager
 from types import FrameType
 from typing import Any
 
+from mcp_hangar.server.tools.batch.executor import release_idle_lone_call_threads
 from tests.unit._security_predicates import Predicate
 
 #: What a recording holds: which predicates ran, as (predicate, the `by` value),
@@ -77,6 +78,8 @@ class Spy:
     def installed(self) -> Iterator[None]:
         """Hook this thread and every thread started while installed."""
         previous = sys.getprofile(), threading.getprofile()
+        # A thread kept from an earlier test started before the hook (#2347).
+        release_idle_lone_call_threads()
         sys.setprofile(self._hook)
         threading.setprofile(self._hook)
         try:

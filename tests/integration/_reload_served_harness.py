@@ -217,14 +217,18 @@ def _seed_keys(db: Path) -> dict[str, str]:
 
 
 class _ListingFault:
-    """Fail the next pre-dispatch tool listing, once: the case ``param_validation.required`` refuses."""
+    """Fail the next pre-dispatch resolution of the called tool, once: the case ``param_validation.required`` refuses.
+
+    Injected where the caller's routes are built, which the listing and the
+    resolution of one called tool (#2343) both start with.
+    """
 
     def __init__(self) -> None:
         from mcp_hangar.fastmcp_server import flat_tool_projection
 
         self.armed = False
         self.fired = False
-        original = flat_tool_projection.generate_projection
+        original = flat_tool_projection._build_flat_map
 
         def generate(tenant_id: str | None) -> Any:
             if self.armed:
@@ -233,7 +237,7 @@ class _ListingFault:
                 raise RuntimeError("injected: this listing fails")
             return original(tenant_id)
 
-        flat_tool_projection.generate_projection = generate  # type: ignore[assignment]
+        flat_tool_projection._build_flat_map = generate  # type: ignore[assignment]
 
 
 class _FrontDoor(_Client):
