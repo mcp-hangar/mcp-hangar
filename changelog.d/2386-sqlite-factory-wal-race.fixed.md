@@ -1,0 +1,1 @@
+**core:** concurrent threads or processes opening a brand-new SQLite database through `SQLiteConnectionFactory` (used by `MetricsHistoryStore` and `SagaStateStore`) no longer fail with `database is locked` during the initial WAL mode switch; the factory now skips the switch when WAL is already active and retries `SQLITE_BUSY`/`SQLITE_LOCKED` within `busy_timeout_ms`
