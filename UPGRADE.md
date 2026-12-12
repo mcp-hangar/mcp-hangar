@@ -1,5 +1,60 @@
 # Upgrading MCP Hangar
 
+## Upgrade to 2.42.0
+
+### a group's REST tool-access policy only narrows the policy the file declares for the group
+
+A policy set over `POST /api/auth/policies/group/{id}` on a group whose configuration file declares a `tools` policy is now merged into the file's policy as a narrowing: the allow lists are intersected and the deny and approval lists combined. Before, it replaced the file's lists. This holds for rows stored by an earlier release and for new ones, on the replica that takes the write and after a restart or a reload. The log names each group whose row would have lifted or widened the file's policy with `tap_stored_group_policy_narrowed`, and the patterns the file kept.
+
+If you used the REST endpoint to widen a group's policy the file declares (to allow a tool the file denies, or to lift an approval gate), make that change in the configuration file instead. A group made over REST, or one whose file entry declares no `tools` policy, keeps its REST policy as before.
+
+A policy set over `POST /api/auth/policies/member/{group_id}:{member_id}` is now stamped with the member's server and applies only to that server, as a server's policy already is. A member row stored by an earlier release only narrows the member policy the file declares; to widen it, set the policy again over REST after the upgrade.
+
+### a retry's answers count against the payload limits and reach a policy-governed upstream
+
+A front-door `tools/call` retry that carries `inputResponses` (SEP-2322) is no longer refused with `input_responses_uninspected` when a server it may reach has an L7 egress policy. The policy reads the answers instead. In Enforce, a secret one of its `secretPatterns` matches denies the retry; in Audit it is recorded and the retry goes through.
+
+The L7 `arguments.maxPayloadBytes` and the `max_bytes` of the `payload_size` validator now count a retry's answers together with its arguments, so the limit bounds what the upstream receives. A call without answers is measured as before. If retries near a limit are refused after the upgrade, raise the limit to cover the arguments and the answers together.
+
+A custom `IValidator` or `IMutator` keeps seeing the arguments only. To inspect or rewrite a retry's answers, give it an `inspects_input_responses` attribute that is `True`. It then gets a second pass with `part == "inputResponses"`: a validator receives the request with its arguments and answers, and a mutator receives the answers.
+
+### a boolean `auth` setting must be a YAML boolean
+
+These settings now accept only `true` or `false` written as a YAML boolean:
+
+- `auth.allow_anonymous`
+- `auth.enabled`
+- `auth.rate_limit.enabled`
+- `auth.api_key.enabled`
+- `auth.oidc.enabled`
+- `auth.oidc.require_tenant` and `auth.oidc.issuers[].require_tenant`
+- `auth.oidc.strict_tenant_audience` and `auth.oidc.issuers[].strict_tenant_audience`
+- `auth.opa.enabled` (`auth.opa.require_both` already did)
+
+Any other value refuses the configuration at boot, on reload and from `mcp-hangar config check`, and the error names the key. That includes a quoted string such as `"false"`, `"no"`, `"off"`, `"0"` or `"true"`, a number such as `0` or `1`, an empty value (null), and an interpolated `${VAR}`, because interpolation always yields a string. Before, these settings were read by truthiness, so any non-empty string, `"false"` included, turned the setting on.
+
+Write the value unquoted:
+
+```yaml
+auth:
+  enabled: true
+  allow_anonymous: false
+```
+
+A value that came from the environment through `${VAR}` has to be written into the file as a literal `true` or `false` for now. ADR-032 lets an interpolated `true` or `false` convert from 3.0.0.
+
+### a tool whose definition does not validate is withheld, including fields a pin does not serve
+
+The gateway now checks every upstream tool definition as a whole when it projects a server's catalogue: the definition must encode as UTF-8 JSON, validate as an MCP `Tool` and have a digest. A tool that fails is withheld from every listing and its calls are refused, in every `digest_enforcement` mode and whether it is pinned or not. The other tools of the server are served as before.
+
+This includes the fields a `block` pin strips before serving (`title`, `annotations`, `execution`, `icons`, `_meta`). A pinned tool whose upstream sends one of those malformed, such as `icons` that is not a list, was served cut down to its pinned fields before; it is now withheld until the upstream sends a valid definition. A `tool_definition_withheld` warning names the server and the tool, and `hangar_details` and the REST listings list it as `withheld: "invalid_definition"`. Fix the definition at the upstream; no configuration change brings the tool back.
+
+### a JWT bound to a key by a `cnf` claim is refused
+
+Hangar accepts only Bearer tokens, and it checks no proof of possession: it reads no `DPoP` header and compares no client certificate. A JWT whose payload carries a `cnf` claim is bound by its issuer to a key, for example `cnf.jkt` for DPoP (RFC 9449) or `cnf["x5t#S256"]` for a client certificate (RFC 8705), so it is now refused with 401 and the message `Token is bound to a key by its cnf claim`. Before, Hangar accepted such a token as a plain Bearer token.
+
+If your identity provider issues bound tokens to clients of Hangar, configure the client or the audience Hangar trusts to receive unbound Bearer tokens instead: turn off DPoP or certificate binding for that client in the provider. Tokens without `cnf` are accepted as before.
+
 ## Upgrade to 2.41.0
 
 ### a tool-access policy stored before this release only narrows the file's policy

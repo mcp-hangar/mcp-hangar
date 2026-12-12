@@ -1472,7 +1472,7 @@ wheels = [
 
 [[package]]
 name = "mcp-hangar"
-version = "2.41.0"
+version = "2.42.0"
 source = { editable = "." }
 dependencies = [
     { name = "aiosqlite" },
