@@ -1,5 +1,0 @@
-### a tool whose definition does not validate is withheld, including fields a pin does not serve
-
-The gateway now checks every upstream tool definition as a whole when it projects a server's catalogue: the definition must encode as UTF-8 JSON, validate as an MCP `Tool` and have a digest. A tool that fails is withheld from every listing and its calls are refused, in every `digest_enforcement` mode and whether it is pinned or not. The other tools of the server are served as before.
-
-This includes the fields a `block` pin strips before serving (`title`, `annotations`, `execution`, `icons`, `_meta`). A pinned tool whose upstream sends one of those malformed, such as `icons` that is not a list, was served cut down to its pinned fields before; it is now withheld until the upstream sends a valid definition. A `tool_definition_withheld` warning names the server and the tool, and `hangar_details` and the REST listings list it as `withheld: "invalid_definition"`. Fix the definition at the upstream; no configuration change brings the tool back.

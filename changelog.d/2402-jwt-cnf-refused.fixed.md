@@ -1,1 +1,0 @@
-**core:** a JWT carrying a `cnf` claim, such as `cnf.jkt` (DPoP) or `cnf["x5t#S256"]` (certificate-bound), is refused with 401 on `/mcp` and the REST API, naming the claim; before, it was accepted as a plain Bearer token although Hangar checks no proof of possession
