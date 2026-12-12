@@ -428,15 +428,19 @@ class SetToolAccessPolicyHandler(CommandHandler):
         #    the command's two lists here instead left the store holding less
         #    than the resolver, and the next restart replayed that lesser row
         #    over the gate (#915). Stamped with the server it is written for,
-        #    so the replay does not hand it to a later server under the id (#2331).
-        from mcp_hangar.auth.policy_projection import current_server_stamp
+        #    so the replay does not hand it to a later server under the id
+        #    (#2331), a member's with the member's server (#2337).
+        from mcp_hangar.auth.policy_projection import apply_stored_policy, bound_server_id, current_server_stamp
 
-        stamp = current_server_stamp(command.target_id) if command.scope in ("provider", "mcp_server") else None
+        mcp_server_id = bound_server_id(command.scope, command.target_id)
+        stamp = current_server_stamp(mcp_server_id) if mcp_server_id is not None else None
         self._tap_store.set_policy(command.scope, command.target_id, policy, server_stamp=stamp)
 
         # 2. Update in-memory resolver so runtime enforcement is immediate.
-        #    As a stored policy, so a clear can take it back (#2178).
-        resolver.set_stored_policy(command.scope, command.target_id, policy)
+        #    As a stored policy, so a clear can take it back (#2178). By the
+        #    rule the replay and a peer apply the row by, so this replica holds
+        #    what they do: a group's row only narrows what the file declares (#2337).
+        apply_stored_policy(resolver, command.scope, command.target_id, policy, stamp=stamp, stamp_now=stamp)
 
         # 3. Emit domain event
         self._event_bus.publish(

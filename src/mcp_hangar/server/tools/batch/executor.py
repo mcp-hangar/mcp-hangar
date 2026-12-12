@@ -29,7 +29,7 @@ from ....application.services.validator_pipeline import ValidatorPipeline
 from ....application.tasks.tool_pin_context import CurrentToolPin, get_current_tool_pin, set_current_tool_pin
 from ....context import bind_routing_headers, get_identity_context, identity_context_var, release_routing_headers
 from ....domain.contracts.mutator import MutationContext
-from ....domain.contracts.validator import ValidationContext
+from ....domain.contracts.validator import Part, ValidationContext
 from ....domain.events import (
     BatchCallCompleted,
     BatchInvocationCompleted,
@@ -428,6 +428,8 @@ set_group_owners(_groups_owning)
 _TOOL_ACCESS_DENIED = "Tool not available for this mcp_server"
 #: The `error_type` of a tool withheld for its header annotations (#2253).
 _HEADER_WITHHELD = "ToolHeaderWithheldError"
+#: The `error_type` of a tool whose upstream definition cannot be served (#2398, #2399).
+_DEFINITION_INVALID = "ToolDefinitionInvalidError"
 
 
 def _withdrawn_message(tool: str) -> str:
@@ -766,6 +768,8 @@ class _CallPipeline:
     digest_pin_deferred: bool = False
     #: True when the header verdict had no schema to judge; re-run after the cold start (#2253).
     header_exposure_deferred: bool = False
+    #: True when the target was not READY to judge the tool's definition on; re-run after the cold start.
+    definition_deferred: bool = False
     #: Set by _gate_tenant_budget: the token taken from the caller's tenant
     #: budget, given back if a later gate refuses the call (#1445).
     reservation: Reservation | None = None
@@ -1119,7 +1123,9 @@ class BatchExecutor:
         # Same inputs as the aggregate's own evaluation (#1058): a header
         # selector that routes a call to approval there must route it here, or
         # the gate is skipped and the aggregate refuses instead of asking.
-        decision = evaluate(call.tool, call.arguments or {}, policy, get_routing_headers())
+        decision = evaluate(
+            call.tool, call.arguments or {}, policy, get_routing_headers(), input_responses=call.input_responses
+        )
         if decision.action is ToolAction.REQUIRE_APPROVAL:
             return "; ".join(decision.reasons) or "matched a requireApproval rule"
         return None
@@ -1426,22 +1432,26 @@ class BatchExecutor:
         Returns None if the call is allowed (continue execution). Returns a
         CallResult if a validator denied the call.
         """
-        ctx = ValidationContext(
-            method="tools/call",
-            direction="request",
-            payload={"name": call.tool, "arguments": call.arguments or {}},
-            correlation_id=call.call_id,
-        )
-        result = self._validator_pipeline.execute(ctx)
-        if not result.allowed:
-            return CallResult(
-                index=call.index,
-                call_id=call.call_id,
-                success=False,
-                error=result.reason or "Denied by validator",
-                error_type="ValidatorDenied",
-                elapsed_ms=0,
+        payload = {"name": call.tool, "arguments": call.arguments or {}}
+        passes: list[tuple[Part, dict[str, Any]]] = [("arguments", payload)]
+        # A retry's answers get a pass of their own, for the validators that
+        # opted in, over the request as sent upstream (#2342).
+        if call.input_responses is not None:
+            passes.append(("inputResponses", {**payload, "inputResponses": call.input_responses}))
+        for part, body in passes:
+            ctx = ValidationContext(
+                method="tools/call", direction="request", payload=body, correlation_id=call.call_id, part=part
             )
+            result = self._validator_pipeline.execute(ctx)
+            if not result.allowed:
+                return CallResult(
+                    index=call.index,
+                    call_id=call.call_id,
+                    success=False,
+                    error=result.reason or "Denied by validator",
+                    error_type="ValidatorDenied",
+                    elapsed_ms=0,
+                )
         return None
 
     def _mutate(
@@ -1450,6 +1460,7 @@ class BatchExecutor:
         direction: Literal["request", "response"],
         payload: dict[str, Any],
         correlation_id: str,
+        part: Part = "arguments",
     ) -> dict[str, Any]:
         """Run the interceptor MutatorPipeline over a tool-call payload.
 
@@ -1463,14 +1474,23 @@ class BatchExecutor:
             direction=direction,
             payload=payload,
             correlation_id=correlation_id,
+            part=part,
         )
         started = time.perf_counter()
         result = self._mutator_pipeline.execute(ctx)
         # Only a pipeline with a mutator for this method is observed: otherwise
         # none ran, and an event on every call saying so would be noise (#1298).
-        if self._mutator_pipeline.has_mutators_for(method):
+        if self._mutator_pipeline.has_mutators_for(method, part):
             record_mutation(direction, result.changed, round((time.perf_counter() - started) * 1000, 3))
         return result.payload
+
+    def _mutated_upstream_input(self, call: CallSpec) -> dict[str, Any] | None:
+        """What a retry sends upstream besides its arguments, its answers through the opted-in mutators (#2342)."""
+        answers = call.input_responses
+        if call.upstream_input is None or not isinstance(answers, dict):
+            return call.upstream_input
+        mutated = self._mutate("tools/call", "request", answers, call.call_id, part="inputResponses")
+        return {**call.upstream_input, "inputResponses": mutated}
 
     def execute(  # noqa: C901 -- baseline CC=17; split before extending
         self,
@@ -2657,7 +2677,10 @@ class BatchExecutor:
 
             if policy.mode is not PolicyMode.ENFORCE:
                 return False
-            action = evaluate(p.call.tool, p.call.arguments or {}, policy, get_routing_headers()).action
+            headers = get_routing_headers()
+            action = evaluate(
+                p.call.tool, p.call.arguments or {}, policy, headers, input_responses=p.call.input_responses
+            ).action
         except Exception:  # noqa: BLE001 -- a prediction must never decide the call: start as before
             return False
         if action is ToolAction.DENY:
@@ -2773,6 +2796,45 @@ class BatchExecutor:
         p.note(Gate.DENY, "schema_unknown")
         return p.refuse(
             f"Tool '{p.call.tool}' is withheld: its header annotations could not be checked", _HEADER_WITHHELD
+        )
+
+    def _gate_definition(self, p: "_CallPipeline") -> CallResult | None:
+        """Refuse a tool whose upstream definition cannot be served (#2398, #2399).
+
+        The projection registry leaves such a tool out of every listing and
+        keeps why. Without this gate a call of it went through: a tool with no
+        projection reads as "not discovered yet, do not block". It holds in
+        every enforcement mode, pinned or not (ADR-033). Asked here only of a
+        READY server, whose verdict is its current listing's, so the call is
+        refused before an approval is asked for it. Any other server is asked by
+        `_gate_deferred_definition` after the cold start: a stopped server's
+        verdict is its last run's, and refusing on it would refuse a tool the
+        upstream has since fixed with a call that never starts the server.
+        """
+        state = getattr(getattr(p.mcp_server_obj, "state", None), "value", None)
+        if state != "ready":
+            p.definition_deferred = True
+            p.note(Gate.DEFERRED, "catalogue_not_loaded")
+            return None
+        return self._refuse_invalid_definition(p)
+
+    def _gate_deferred_definition(self, p: "_CallPipeline") -> CallResult | None:
+        """Run the definition check the cold start made current (#2398, #2399)."""
+        if not p.definition_deferred:
+            p.note(Gate.SKIP, "not_deferred")
+            return None
+        return self._refuse_invalid_definition(p)
+
+    @staticmethod
+    def _refuse_invalid_definition(p: "_CallPipeline") -> CallResult | None:
+        server = p.target_server_id or p.call.mcp_server
+        if p.proj_registry.invalid_definition(server, p.call.tool) is None:
+            return None
+        # debug: the refusal is reported by `batch_call_refused`; the verdict by `tool_definition_withheld`.
+        logger.debug("tool_definition_invalid_rejected", mcp_server_id=server, tool=p.call.tool)
+        return p.refuse(
+            f"Tool '{p.call.tool}' is withheld: its definition from the upstream could not be validated",
+            _DEFINITION_INVALID,
         )
 
     def _gate_cancelled_after_cold_start(self, p: "_CallPipeline") -> CallResult | None:
@@ -2911,6 +2973,7 @@ class BatchExecutor:
         # once, before dispatch (and before any retry). Empty pipeline (default)
         # returns the arguments unchanged, preserving current behavior.
         mutated_arguments = self._mutate("tools/call", "request", call.arguments or {}, call.call_id)
+        mutated_upstream_input = self._mutated_upstream_input(call)
 
         # Which attempt is running, so each `command.send` span says which one it
         # is (#1287). A list, not an int, because `do_invoke` closes over it.
@@ -2940,7 +3003,7 @@ class BatchExecutor:
                     # What the caller named, so the call's audit record is
                     # keyed on the group and not the member (#1594).
                     logical_target=call.mcp_server,
-                    upstream_input=call.upstream_input,
+                    upstream_input=mutated_upstream_input,
                 )
                 l7_holder[0] = L7VerdictHolder()
                 with holding_l7_verdict(l7_holder[0]):
@@ -3341,6 +3404,7 @@ _GATES = (
     BatchExecutor._gate_resolve_target,
     BatchExecutor._gate_tool_access,
     BatchExecutor._gate_withdrawal,
+    BatchExecutor._gate_definition,
     BatchExecutor._gate_digest_pin,
     BatchExecutor._gate_header_exposure,
     BatchExecutor._gate_circuit_breaker,
@@ -3348,6 +3412,7 @@ _GATES = (
     BatchExecutor._gate_tenant_budget,
     BatchExecutor._gate_approval,
     BatchExecutor._gate_cold_start,
+    BatchExecutor._gate_deferred_definition,
     BatchExecutor._gate_deferred_digest_pin,
     BatchExecutor._gate_deferred_header_exposure,
     BatchExecutor._gate_cancelled_after_cold_start,

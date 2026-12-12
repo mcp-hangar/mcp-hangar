@@ -278,38 +278,13 @@ class TestTheCallersCapabilitiesStayOnItsOwnRequest:
 
 
 class TestTheOwnersDecisions:
-    """#2313: a 2025-11-25 caller is refused honestly; answers no L7 rule reads do not pass a policy."""
+    """#2313: a 2025-11-25 caller is refused honestly. Answers pass the L7 rules that read them (#2342)."""
 
-    def test_the_two_refusals_are_logged_with_their_own_reasons(self):
-        from mcp_hangar.fastmcp_server.flat_call_log import (
-            OUTCOME_DENIED,
-            OUTCOME_TOOL_ERROR,
-            _CallNote,
-            _outcome_of_result,
-        )
+    def test_the_refusal_is_logged_with_its_own_reason(self):
+        from mcp_hangar.fastmcp_server.flat_call_log import OUTCOME_TOOL_ERROR, _CallNote, _outcome_of_result
 
-        assert _outcome_of_result({}, _CallNote(relay.UNINSPECTED)) == (OUTCOME_DENIED, relay.UNINSPECTED)
         assert _outcome_of_result({}, _CallNote(relay.UNSUPPORTED)) == (OUTCOME_TOOL_ERROR, relay.UNSUPPORTED)
 
-    def _group(self, policies: dict[str, Any]) -> Any:
-        def member(server_id: str) -> Any:
-            server = SimpleNamespace(id=SimpleNamespace(value=server_id), l7_policy=policies.get(server_id))
-            return SimpleNamespace(mcp_server=server)
-
-        return SimpleNamespace(members=[member(_A), member(_B)])
-
-    def test_only_a_carried_answer_is_judged(self):
-        assert relay.carries_answers({"inputResponses": {}, "requestState": "s"})
-        assert not relay.carries_answers({"requestState": "s"})
-        assert not relay.carries_answers(None)
-
-    def test_a_policy_on_any_member_the_call_may_reach_refuses_it(self):
-        group = self._group({_B: object()})
-
-        assert relay.answers_uninspected(None, group, None)
-        assert relay.answers_uninspected(None, group, _B)
-        assert not relay.answers_uninspected(None, group, _A)
-
-    def test_a_standalone_server_is_judged_by_its_own_policy(self):
-        assert relay.answers_uninspected(SimpleNamespace(l7_policy=object()), None, None)
-        assert not relay.answers_uninspected(SimpleNamespace(l7_policy=None), None, None)
+    def test_answers_are_no_longer_refused_uninspected(self):
+        assert not hasattr(relay, "UNINSPECTED")
+        assert not hasattr(relay, "answers_uninspected")

@@ -361,7 +361,7 @@ def _replay_tap_policies(tap_store: Any, stamps_now: Mapping[str, str | None] | 
             read before a reload took the resolver lock; looked up per row
             when None.
     """
-    from mcp_hangar.auth.policy_projection import apply_stored_policy, declared_server_stamp
+    from mcp_hangar.auth.policy_projection import apply_stored_policy, declared_row_stamp
     from mcp_hangar.domain.services.tool_access_resolver import ToolAccessResolver
 
     try:
@@ -385,7 +385,7 @@ def _replay_tap_policies(tap_store: Any, stamps_now: Mapping[str, str | None] | 
             elif stamps_now is not None:
                 stamp_now = stamps_now.get(target_id)
             else:
-                stamp_now = declared_server_stamp(target_id)
+                stamp_now = declared_row_stamp(scope, target_id)
             apply_stored_policy(resolver, scope, target_id, stored, stamp=stamp, stamp_now=stamp_now)
         except Exception as e:  # noqa: BLE001 -- fault-barrier: replay failure must not prevent startup
             logger.warning(

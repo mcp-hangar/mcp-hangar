@@ -34,7 +34,8 @@ execution:
 # interceptors:
 #   validators:
 #     - type: payload_size     # cap inbound tools/call payload size (fail-closed)
-#       max_bytes: 1000000     # deny requests whose JSON payload exceeds this
+#       max_bytes: 1000000     # deny requests whose JSON payload exceeds this; a retry's
+#                              # inputResponses count with its arguments
 
 # ---------------------------------------------------------------------------
 # Rate limit — command-bus token bucket

@@ -211,6 +211,7 @@ GATE_REASONS: Mapping[str, str] = {
     "ToolAccessDenied": "tool_not_in_access_policy",
     "ToolWithdrawnError": "tool_withdrawn",
     "ToolDigestMismatchError": "digest_mismatch",
+    "ToolDefinitionInvalidError": "definition_invalid",
     "CircuitBreakerOpen": "circuit_open",
     "CannotStartMcpServerError": "not_revived_by_calls",
     "McpServerStartError": "start_failed",
