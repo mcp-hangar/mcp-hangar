@@ -14,14 +14,19 @@ from __future__ import annotations
 import re
 from pathlib import Path
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 import yaml
 from typer.testing import CliRunner
 
+from mcp_hangar.application.commands import ReloadConfigurationCommand
+from mcp_hangar.application.commands.reload_handler import ReloadConfigurationHandler
 from mcp_hangar.auth.config import parse_auth_config
+from mcp_hangar.domain.events import ConfigurationReloadFailed
 from mcp_hangar.domain.exceptions import ConfigurationError
-from mcp_hangar.server.config import check_process_config, load_configuration
+from mcp_hangar.server.config import ServerConfigLoader, check_process_config, load_configuration
+from mcp_hangar.server.state import GROUPS, get_runtime
 
 NOT_BOOLEANS = ["false", "False", "no", "off", "0", "true", "", 0, 1, None, "${X}"]
 
@@ -109,10 +114,26 @@ class TestBootReloadAndConfigCheck:
         with pytest.raises(ConfigurationError, match=r"auth\.allow_anonymous"):
             load_configuration(str(_file(tmp_path, "${HANGAR_TEST_ALLOW_ANONYMOUS}")))
 
-    def test_a_reload_refuses_it_before_anything_changes(self) -> None:
+    def test_the_process_check_refuses_it(self) -> None:
         # The reload handler runs this check before it stops or starts a server.
         with pytest.raises(ConfigurationError, match=r"auth\.allow_anonymous"):
             check_process_config({"mcp_servers": {}, "auth": {"allow_anonymous": "false"}})
+
+    def test_a_reload_refuses_it_and_says_so(self, tmp_path: Path) -> None:
+        path = _file(tmp_path, False)
+        load_configuration(str(path))
+        events = Mock()
+        handler = ReloadConfigurationHandler(
+            get_runtime().repository, events, str(path), config_loader=ServerConfigLoader(), groups=GROUPS
+        )
+        _file(tmp_path, "false")
+
+        with pytest.raises(ConfigurationError, match=r"auth\.allow_anonymous"):
+            handler.handle(ReloadConfigurationCommand(requested_by="test"))
+
+        failed = [c.args[0] for c in events.publish.call_args_list if isinstance(c.args[0], ConfigurationReloadFailed)]
+        assert len(failed) == 1
+        assert "auth.allow_anonymous" in failed[0].reason
 
     @pytest.mark.parametrize("value", ["false", "no", "0", "${X}"])
     def test_config_check_reports_it(self, tmp_path: Path, value: str) -> None:
