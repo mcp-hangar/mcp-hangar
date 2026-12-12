@@ -1,0 +1,217 @@
+"""Regression tests for concurrent SQLite migrations in `MigrationRunner` (#2381).
+
+`MigrationRunner.run()` read the schema version without a write lock and
+applied each SQLite migration with `conn.executescript()`, which commits on its
+own and runs in autocommit mode. Two connections starting together on one file
+both saw version 0 and raced: the loser died on `duplicate column name` or on
+`UNIQUE constraint failed: <table>.version`. `MetricsHistoryStore` and
+`SagaStateStore` run it on every start. Same race class as #2378 for `Database`.
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+import pytest
+
+from mcp_hangar.infrastructure.persistence.database_common import MigrationRunner, SQLiteConfig, SQLiteConnectionFactory
+
+TABLE = "race_migrations"
+
+#: Version 2 is not idempotent (`ADD COLUMN`), so a second application fails.
+#: Version 3 holds a trigger body and a semicolon inside a string literal and a
+#: comment, which a naive split on `;` would cut apart.
+MIGRATIONS: list[dict] = [
+    {
+        "version": 1,
+        "name": "create_items",
+        "sql": """
+            CREATE TABLE IF NOT EXISTS items (id INTEGER PRIMARY KEY, label TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS item_log (item_id INTEGER, note TEXT);
+        """,
+    },
+    {
+        "version": 2,
+        "name": "add_generation",
+        "sql": "ALTER TABLE items ADD COLUMN generation INTEGER;",
+    },
+    {
+        "version": 3,
+        "name": "log_trigger",
+        "sql": """
+            -- a comment; with a semicolon
+            CREATE TRIGGER IF NOT EXISTS items_logged AFTER INSERT ON items
+            BEGIN
+                INSERT INTO item_log (item_id, note) VALUES (NEW.id, 'created; logged');
+            END;
+        """,
+    },
+]
+
+_WORKER = """
+import json, sys, time
+from mcp_hangar.infrastructure.persistence.database_common import MigrationRunner, SQLiteConfig, SQLiteConnectionFactory
+db_path, go_at, migrations, table = sys.argv[1], float(sys.argv[2]), json.loads(sys.argv[3]), sys.argv[4]
+factory = SQLiteConnectionFactory(SQLiteConfig(path=db_path))
+delay = go_at - time.time()
+if delay > 0:
+    time.sleep(delay)
+print(MigrationRunner(factory, migrations, table_name=table).run())
+"""
+
+
+def _wal_file(path: Path) -> Path:
+    """Create an empty database already in WAL mode.
+
+    Switching a brand-new file to WAL happens in `SQLiteConnectionFactory`, before
+    `run()` is called; creating the file in WAL first keeps these tests about the
+    migration race alone.
+    """
+    conn = sqlite3.connect(str(path))
+    try:
+        conn.execute("PRAGMA journal_mode = WAL")
+    finally:
+        conn.close()
+    return path
+
+
+def _runner(path: Path, migrations: list[dict] = MIGRATIONS, busy_timeout_ms: int = 5000) -> MigrationRunner:
+    factory = SQLiteConnectionFactory(SQLiteConfig(path=str(path), busy_timeout_ms=busy_timeout_ms))
+    return MigrationRunner(factory, migrations, table_name=TABLE)
+
+
+def _recorded_versions(path: Path) -> list[int]:
+    conn = sqlite3.connect(str(path))
+    try:
+        return [row[0] for row in conn.execute(f"SELECT version FROM {TABLE} ORDER BY version")]
+    finally:
+        conn.close()
+
+
+def _assert_fully_migrated(path: Path) -> None:
+    assert _recorded_versions(path) == [1, 2, 3]
+    conn = sqlite3.connect(str(path))
+    try:
+        columns = [row[1] for row in conn.execute("PRAGMA table_info(items)")]
+        conn.execute("INSERT INTO items (label) VALUES ('probe')")
+        notes = [row[0] for row in conn.execute("SELECT note FROM item_log")]
+    finally:
+        conn.close()
+    assert columns == ["id", "label", "generation"]
+    assert notes == ["created; logged"]
+
+
+def test_concurrent_threads_apply_each_migration_once(tmp_path: Path) -> None:
+    for round_idx in range(10):
+        path = _wal_file(tmp_path / f"threads_{round_idx}.db")
+        count = 8
+        barrier = threading.Barrier(count)
+        results: list[int] = []
+        errors: list[BaseException] = []
+        lock = threading.Lock()
+
+        def worker(db: Path = path) -> None:
+            runner = _runner(db)
+            barrier.wait()
+            try:
+                applied = runner.run()
+                with lock:
+                    results.append(applied)
+            except BaseException as exc:  # noqa: BLE001 -- collect every thread failure
+                with lock:
+                    errors.append(exc)
+
+        threads = [threading.Thread(target=worker) for _ in range(count)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=30)
+            assert not t.is_alive()
+
+        assert not errors, f"round {round_idx}: {errors!r}"
+        assert sum(results) == len(MIGRATIONS)
+        _assert_fully_migrated(path)
+
+
+def test_concurrent_processes_apply_each_migration_once(tmp_path: Path) -> None:
+    for round_idx in range(3):
+        path = _wal_file(tmp_path / f"procs_{round_idx}.db")
+        go_at = time.time() + 1.0
+        procs = [
+            subprocess.Popen(
+                [sys.executable, "-c", _WORKER, str(path), str(go_at), json.dumps(MIGRATIONS), TABLE],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            for _ in range(6)
+        ]
+        applied = 0
+        failures: list[str] = []
+        for idx, proc in enumerate(procs):
+            out, err = proc.communicate(timeout=60)
+            if proc.returncode != 0:
+                failures.append(f"process {idx} (rc={proc.returncode}):\n{err[-1500:]}")
+            else:
+                applied += int(out.strip())
+        assert not failures, f"round {round_idx}:\n" + "\n---\n".join(failures)
+        assert applied == len(MIGRATIONS)
+        _assert_fully_migrated(path)
+
+
+def test_migrated_file_does_not_wait_for_an_active_writer(tmp_path: Path) -> None:
+    path = _wal_file(tmp_path / "migrated.db")
+    assert _runner(path).run() == len(MIGRATIONS)
+
+    writer = sqlite3.connect(str(path), isolation_level=None)
+    try:
+        writer.execute("BEGIN IMMEDIATE")
+        writer.execute("INSERT INTO items (label) VALUES ('uncommitted')")
+        started = time.monotonic()
+        assert _runner(path, busy_timeout_ms=200).run() == 0
+        assert time.monotonic() - started < 1.0
+    finally:
+        writer.execute("ROLLBACK")
+        writer.close()
+
+
+def test_failing_migration_rolls_back_the_whole_run(tmp_path: Path) -> None:
+    path = _wal_file(tmp_path / "rollback.db")
+    broken = [
+        *MIGRATIONS,
+        {
+            "version": 4,
+            "name": "broken",
+            "sql": "CREATE TABLE half (id INTEGER); SELECT * FROM table_that_does_not_exist;",
+        },
+    ]
+
+    with pytest.raises(sqlite3.OperationalError, match="table_that_does_not_exist"):
+        _runner(path, broken).run()
+
+    conn = sqlite3.connect(str(path))
+    try:
+        tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+    finally:
+        conn.close()
+    assert not tables & {"items", "item_log", "half"}
+    assert TABLE not in tables or _recorded_versions(path) == []
+
+    assert _runner(path).run() == len(MIGRATIONS)
+    _assert_fully_migrated(path)
+
+
+def test_in_memory_database_migrates_once() -> None:
+    factory = SQLiteConnectionFactory(SQLiteConfig(path=":memory:"))
+    assert MigrationRunner(factory, MIGRATIONS, table_name=TABLE).run() == len(MIGRATIONS)
+    assert MigrationRunner(factory, MIGRATIONS, table_name=TABLE).run() == 0
+    with factory.get_connection() as conn:
+        versions = [row[0] for row in conn.execute(f"SELECT version FROM {TABLE} ORDER BY version")]
+        conn.commit()
+    assert versions == [1, 2, 3]
