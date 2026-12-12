@@ -6,6 +6,7 @@ that can be reused across different stores (auth, events, knowledge base).
 
 import sqlite3
 import threading
+import time
 from collections.abc import Generator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -15,7 +16,7 @@ from typing import Any, Final, Protocol
 
 import structlog
 
-from .database import _split_sql_statements
+from .database import _WAL_RETRYABLE_CODES, _split_sql_statements
 
 logger = structlog.get_logger(__name__)
 
@@ -129,15 +130,18 @@ class SQLiteConnectionFactory:
             check_same_thread=False,
             timeout=self._config.busy_timeout_ms / 1000,
         )
-        conn.row_factory = sqlite3.Row
+        try:
+            conn.row_factory = sqlite3.Row
+            conn.execute(f"PRAGMA busy_timeout = {self._config.busy_timeout_ms}")
 
-        if self._config.foreign_keys:
-            conn.execute("PRAGMA foreign_keys = ON")
+            if self._config.foreign_keys:
+                conn.execute("PRAGMA foreign_keys = ON")
 
-        if self._config.enable_wal and self._config.path != ":memory:":
-            conn.execute("PRAGMA journal_mode = WAL")
-
-        conn.execute(f"PRAGMA busy_timeout = {self._config.busy_timeout_ms}")
+            if self._config.enable_wal and self._config.path != ":memory:":
+                _enable_wal_sync(conn, self._config.busy_timeout_ms)
+        except BaseException:
+            conn.close()
+            raise
 
         return conn
 
@@ -188,6 +192,47 @@ class SQLiteConnectionFactory:
                 pass
             self._local.connection.close()
             self._local.connection = None
+
+
+def _enable_wal_sync(conn: sqlite3.Connection, busy_timeout_ms: int) -> None:
+    """Enable WAL mode, retrying briefly when concurrent openers race on the switch.
+
+    Switching a SQLite database from rollback journal mode to WAL requires an
+    EXCLUSIVE lock; SQLite may return ``SQLITE_BUSY``/``SQLITE_LOCKED``
+    immediately rather than waiting on ``busy_timeout`` when another connection
+    holds a lock at the same instant. Total wall-clock wait is bounded by
+    ``busy_timeout_ms``.
+    """
+    budget_s = max(busy_timeout_ms / 1000.0, 0.1)
+    deadline = time.monotonic() + budget_s
+    delay = 0.01
+    timeout_clamped = False
+    try:
+        while True:
+            try:
+                if timeout_clamped:
+                    remaining_ms = max(0, int((deadline - time.monotonic()) * 1000))
+                    conn.execute(f"PRAGMA busy_timeout = {remaining_ms}")
+                row = conn.execute("PRAGMA journal_mode").fetchone()
+                if row is not None and str(row[0]).lower() == "wal":
+                    return
+                remaining_ms = max(0, int((deadline - time.monotonic()) * 1000))
+                conn.execute(f"PRAGMA busy_timeout = {remaining_ms}")
+                timeout_clamped = True
+                conn.execute("PRAGMA journal_mode = WAL")
+                return
+            except sqlite3.OperationalError as exc:
+                code = getattr(exc, "sqlite_errorcode", None)
+                is_retryable = isinstance(code, int) and (code & 0xFF) in _WAL_RETRYABLE_CODES
+                if not is_retryable or time.monotonic() >= deadline:
+                    raise
+                sleep_for = min(delay, max(0.0, deadline - time.monotonic()))
+                if sleep_for > 0:
+                    time.sleep(sleep_for)
+                delay = min(delay * 2, 0.1)
+    finally:
+        if timeout_clamped:
+            conn.execute(f"PRAGMA busy_timeout = {busy_timeout_ms}")
 
 
 #: One advisory-lock key for every piece of DDL this backend runs, so all of it

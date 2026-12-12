@@ -1,4 +1,4 @@
-"""Regression tests for concurrent SQLite migrations in `MigrationRunner` (#2381).
+"""Regression tests for concurrent SQLite migrations and WAL switch (#2381, #2386).
 
 `MigrationRunner.run()` read the schema version without a write lock and
 applied each SQLite migration with `conn.executescript()`, which commits on its
@@ -6,6 +6,10 @@ own and runs in autocommit mode. Two connections starting together on one file
 both saw version 0 and raced: the loser died on `duplicate column name` or on
 `UNIQUE constraint failed: <table>.version`. `MetricsHistoryStore` and
 `SagaStateStore` run it on every start. Same race class as #2378 for `Database`.
+
+On a brand-new file (not yet in WAL mode), concurrent `SQLiteConnectionFactory`
+openers also raced on `PRAGMA journal_mode = WAL` with immediate
+`database is locked` errors (#2386).
 """
 
 from __future__ import annotations
@@ -94,6 +98,16 @@ def _recorded_versions(path: Path) -> list[int]:
         conn.close()
 
 
+def _journal_mode(path: Path) -> str:
+    conn = sqlite3.connect(str(path))
+    try:
+        row = conn.execute("PRAGMA journal_mode").fetchone()
+        assert row is not None
+        return str(row[0]).lower()
+    finally:
+        conn.close()
+
+
 def _assert_fully_migrated(path: Path) -> None:
     assert _recorded_versions(path) == [1, 2, 3]
     conn = sqlite3.connect(str(path))
@@ -134,6 +148,29 @@ def _run_threads(path: Path, count: int) -> tuple[list[int], list[BaseException]
     return results, errors
 
 
+def _run_processes(path: Path, count: int = 6, lead_time_s: float = 0.8) -> tuple[int, list[str]]:
+    """Run `count` subprocesses on one file, started on a shared clock."""
+    go_at = time.time() + lead_time_s
+    procs = [
+        subprocess.Popen(
+            [sys.executable, "-c", _WORKER, str(path), str(go_at), json.dumps(MIGRATIONS), TABLE],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        for _ in range(count)
+    ]
+    applied = 0
+    failures: list[str] = []
+    for idx, proc in enumerate(procs):
+        out, err = proc.communicate(timeout=60)
+        if proc.returncode != 0:
+            failures.append(f"process {idx} (rc={proc.returncode}):\n{err[-1500:]}")
+        else:
+            applied += int(out.strip())
+    return applied, failures
+
+
 def test_concurrent_threads_apply_each_migration_once(tmp_path: Path) -> None:
     for round_idx in range(10):
         path = _wal_file(tmp_path / f"threads_{round_idx}.db")
@@ -143,30 +180,124 @@ def test_concurrent_threads_apply_each_migration_once(tmp_path: Path) -> None:
         _assert_fully_migrated(path)
 
 
+def test_concurrent_threads_on_fresh_file_switch_to_wal_and_migrate(tmp_path: Path) -> None:
+    for round_idx in range(30):
+        path = tmp_path / f"fresh_threads_{round_idx}.db"
+        results, errors = _run_threads(path, count=8)
+        assert not errors, f"round {round_idx}: {errors!r}"
+        assert sum(results) == len(MIGRATIONS)
+        assert _journal_mode(path) == "wal"
+        _assert_fully_migrated(path)
+
+
 def test_concurrent_processes_apply_each_migration_once(tmp_path: Path) -> None:
     for round_idx in range(3):
         path = _wal_file(tmp_path / f"procs_{round_idx}.db")
-        go_at = time.time() + 1.0
-        procs = [
-            subprocess.Popen(
-                [sys.executable, "-c", _WORKER, str(path), str(go_at), json.dumps(MIGRATIONS), TABLE],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-            )
-            for _ in range(6)
-        ]
-        applied = 0
-        failures: list[str] = []
-        for idx, proc in enumerate(procs):
-            out, err = proc.communicate(timeout=60)
-            if proc.returncode != 0:
-                failures.append(f"process {idx} (rc={proc.returncode}):\n{err[-1500:]}")
-            else:
-                applied += int(out.strip())
+        applied, failures = _run_processes(path, count=6, lead_time_s=1.0)
         assert not failures, f"round {round_idx}:\n" + "\n---\n".join(failures)
         assert applied == len(MIGRATIONS)
         _assert_fully_migrated(path)
+
+
+def test_concurrent_processes_on_fresh_file_switch_to_wal_and_migrate(tmp_path: Path) -> None:
+    for round_idx in range(15):
+        path = tmp_path / f"fresh_procs_{round_idx}.db"
+        applied, failures = _run_processes(path, count=6, lead_time_s=0.8)
+        assert not failures, f"round {round_idx}:\n" + "\n---\n".join(failures)
+        assert applied == len(MIGRATIONS)
+        assert _journal_mode(path) == "wal"
+        _assert_fully_migrated(path)
+
+
+def test_wal_switch_raises_within_busy_timeout_when_locked(tmp_path: Path) -> None:
+    """A WAL switch that keeps failing still raises within `busy_timeout_ms`."""
+    path = tmp_path / "locked_rollback.db"
+    blocker = sqlite3.connect(str(path), isolation_level=None)
+    try:
+        blocker.execute("PRAGMA journal_mode = DELETE")
+        blocker.execute("CREATE TABLE seed (id INTEGER)")
+        blocker.execute("BEGIN")
+        blocker.execute("SELECT * FROM seed").fetchall()
+
+        factory = SQLiteConnectionFactory(SQLiteConfig(path=str(path), busy_timeout_ms=200))
+        started = time.monotonic()
+        with pytest.raises(sqlite3.OperationalError, match="locked"):
+            with factory.get_connection():
+                pass
+        elapsed = time.monotonic() - started
+        assert elapsed < 1.0, f"WAL switch waited too long: {elapsed:.3f}s"
+    finally:
+        if blocker.in_transaction:
+            blocker.execute("ROLLBACK")
+        blocker.close()
+
+
+def test_wal_switch_skips_when_already_wal(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An already-WAL database skips `PRAGMA journal_mode = WAL` and leaves `busy_timeout` untouched."""
+    executed: list[str] = []
+
+    class _AlreadyWalConn:
+        row_factory: object = None
+
+        def execute(self, sql: str) -> object:
+            executed.append(sql)
+
+            class _Cursor:
+                def fetchone(self) -> tuple[str]:
+                    return ("wal",)
+
+            return _Cursor()
+
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setattr(sqlite3, "connect", lambda *args, **kwargs: _AlreadyWalConn())
+    factory = SQLiteConnectionFactory(SQLiteConfig(path=str(tmp_path / "already.db"), busy_timeout_ms=5000))
+    with factory.get_connection():
+        pass
+    assert "PRAGMA journal_mode" in executed
+    assert "PRAGMA journal_mode = WAL" not in executed
+    assert executed.count("PRAGMA busy_timeout = 5000") == 1
+
+
+def test_wal_switch_does_not_retry_non_busy_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A non-BUSY/LOCKED OperationalError raises immediately, restores `busy_timeout`, and closes the conn."""
+    executed: list[str] = []
+    closed = False
+
+    class _ReadonlyError(sqlite3.OperationalError):
+        sqlite_errorcode = sqlite3.SQLITE_READONLY
+
+    class _FailingConn:
+        row_factory: object = None
+
+        def execute(self, sql: str) -> object:
+            executed.append(sql)
+            if sql == "PRAGMA journal_mode":
+
+                class _Cursor:
+                    def fetchone(self) -> tuple[str]:
+                        return ("delete",)
+
+                return _Cursor()
+            if sql == "PRAGMA journal_mode = WAL":
+                raise _ReadonlyError("attempt to write a readonly database")
+            return None
+
+        def close(self) -> None:
+            nonlocal closed
+            closed = True
+
+    monkeypatch.setattr(sqlite3, "connect", lambda *args, **kwargs: _FailingConn())
+    factory = SQLiteConnectionFactory(SQLiteConfig(path=str(tmp_path / "readonly.db"), busy_timeout_ms=5000))
+    started = time.monotonic()
+    with pytest.raises(sqlite3.OperationalError, match="readonly"):
+        with factory.get_connection():
+            pass
+    assert time.monotonic() - started < 0.5
+    assert executed.count("PRAGMA journal_mode = WAL") == 1
+    assert executed[-1] == "PRAGMA busy_timeout = 5000"
+    assert closed is True
 
 
 def test_migrated_file_does_not_wait_for_an_active_writer(tmp_path: Path) -> None:
