@@ -1,0 +1,1 @@
+**core:** `MetricsHistoryStore` and `SagaStateStore` starting together on one SQLite file no longer fail with `UNIQUE constraint failed` on their migrations table, `duplicate column name` or `database is locked`; pending migrations now apply once under a write lock and roll back together on failure
