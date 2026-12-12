@@ -70,8 +70,8 @@ def _wal_file(path: Path) -> Path:
     """Create an empty database already in WAL mode.
 
     Switching a brand-new file to WAL happens in `SQLiteConnectionFactory`, before
-    `run()` is called; creating the file in WAL first keeps these tests about the
-    migration race alone.
+    `run()` is called, and can itself race (#2386); creating the file in WAL first
+    keeps these tests about the migration race alone.
     """
     conn = sqlite3.connect(str(path))
     try:
@@ -107,33 +107,37 @@ def _assert_fully_migrated(path: Path) -> None:
     assert notes == ["created; logged"]
 
 
+def _run_threads(path: Path, count: int) -> tuple[list[int], list[BaseException]]:
+    """Run `count` runners on one file, each on its own thread and connection, released together."""
+    barrier = threading.Barrier(count)
+    results: list[int] = []
+    errors: list[BaseException] = []
+    lock = threading.Lock()
+
+    def worker() -> None:
+        runner = _runner(path)
+        barrier.wait()
+        try:
+            applied = runner.run()
+            with lock:
+                results.append(applied)
+        except BaseException as exc:  # noqa: BLE001 -- collect every thread failure
+            with lock:
+                errors.append(exc)
+
+    threads = [threading.Thread(target=worker) for _ in range(count)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=30)
+        assert not t.is_alive()
+    return results, errors
+
+
 def test_concurrent_threads_apply_each_migration_once(tmp_path: Path) -> None:
     for round_idx in range(10):
         path = _wal_file(tmp_path / f"threads_{round_idx}.db")
-        count = 8
-        barrier = threading.Barrier(count)
-        results: list[int] = []
-        errors: list[BaseException] = []
-        lock = threading.Lock()
-
-        def worker(db: Path = path) -> None:
-            runner = _runner(db)
-            barrier.wait()
-            try:
-                applied = runner.run()
-                with lock:
-                    results.append(applied)
-            except BaseException as exc:  # noqa: BLE001 -- collect every thread failure
-                with lock:
-                    errors.append(exc)
-
-        threads = [threading.Thread(target=worker) for _ in range(count)]
-        for t in threads:
-            t.start()
-        for t in threads:
-            t.join(timeout=30)
-            assert not t.is_alive()
-
+        results, errors = _run_threads(path, count=8)
         assert not errors, f"round {round_idx}: {errors!r}"
         assert sum(results) == len(MIGRATIONS)
         _assert_fully_migrated(path)
