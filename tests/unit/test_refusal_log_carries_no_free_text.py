@@ -156,6 +156,18 @@ def _header_unverifiable(ctx: Any, stack: ExitStack) -> dict[str, Any]:
     return {}
 
 
+def _definition_invalid(_ctx: Any, _stack: ExitStack) -> dict[str, Any]:
+    unservable = ToolSchema(name=_TOOL, description=42, input_schema={"type": "object"})  # type: ignore[arg-type]
+    get_tool_projection_registry().build_from_tools(_SERVER, [unservable])
+    return {}
+
+
+def _definition_invalid_on_a_cold_server(ctx: Any, stack: ExitStack) -> dict[str, Any]:
+    ctx.get_mcp_server.return_value.state.value = "cold"
+    stack.enter_context(_budget({_TENANT: TenantLimits(max_concurrency=5, rps=100, burst=100)}))
+    return _definition_invalid(ctx, stack)
+
+
 def _budget_spent(_ctx: Any, _stack: ExitStack) -> dict[str, Any]:
     return {"global_timeout": 0}
 
@@ -174,7 +186,9 @@ _THROUGH_EXECUTE: dict[str, tuple[Callable[[Any, ExitStack], dict[str, Any]], bo
     "validators": (_validator_says_why, True),  # the validator's reason
     "tenant_budget": (_no_budget, False),
     "approval": (_approver_says_why, True),  # the approver's reason
+    "definition": (_definition_invalid, False),  # the tool name
     "cold_start": (_start_refused, False),
+    "deferred_definition": (_definition_invalid_on_a_cold_server, False),  # the tool name
     "deferred_digest_pin": (_pin_unverifiable, False),  # the tool name
     "deferred_header_exposure": (_header_unverifiable, False),  # the tool name
 }
