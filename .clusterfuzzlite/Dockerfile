@@ -4,7 +4,7 @@
 # carries `compile_python_fuzzer`, which wraps each harness with PyInstaller so
 # libFuzzer can execute it as a standalone binary. Building here rather than
 # installing atheris on a runner is the whole reason CFL can fuzz a diff.
-FROM gcr.io/oss-fuzz-base/base-builder-python@sha256:21f6fab17ace4dc76e1c56de91ee95d3d03da021df94b41056ba036f6c6f55e9
+FROM gcr.io/oss-fuzz-base/base-builder-python@sha256:a7d264f69c3de7d5d82503d99e3007502c01fac2151c8e2b207d52375dd30136
 
 COPY . $SRC/mcp-hangar
 WORKDIR $SRC/mcp-hangar
