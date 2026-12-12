@@ -90,6 +90,13 @@ def declared_row_stamp(scope: str, target_id: str, servers: Mapping[str, Any] | 
     return None if mcp_server_id is None else declared_server_stamp(mcp_server_id, servers)
 
 
+def _lifted_patterns(declared: ToolAccessPolicy, row: ToolAccessPolicy) -> list[str]:
+    """The deny and approval patterns the file declares that *row* does not."""
+    return sorted(
+        (set(declared.deny_list) - set(row.deny_list)) | (set(declared.approval_list) - set(row.approval_list))
+    )
+
+
 def apply_stored_policy(
     resolver: ToolAccessResolver,
     scope: str,
@@ -123,12 +130,18 @@ def apply_stored_policy(
         # The merge keeps the file's approval list, so nothing is carried after it.
         resolver.set_stored_policy(scope, target_id, ToolAccessPolicy.merge(declared, stored))
         if scope not in _SERVER_SCOPES:
-            logger.info(
-                "tap_stored_group_policy_narrowed",
-                scope=scope,
-                target_id=target_id,
-                detail="a group's row only narrows the policy the file declares for the group",
-            )
+            kept = _lifted_patterns(declared, stored)
+            widens_allow = bool(declared.allow_list) and not set(stored.allow_list) <= set(declared.allow_list)
+            if kept or widens_allow:
+                logger.warning(
+                    "tap_stored_group_policy_narrowed",
+                    scope=scope,
+                    target_id=target_id,
+                    kept_patterns=kept,
+                    kept_allow_list=widens_allow,
+                    detail="a group's row only narrows the policy the file declares for the group",
+                    hint="widen the group's policy in the configuration file",
+                )
             return
         logger.warning(
             "tap_stored_policy_unstamped_narrowed",
@@ -150,10 +163,7 @@ def apply_stored_policy(
                 reason="stored_row_predates_approval_columns",
             )
     if declared is not None:
-        lifted = sorted(
-            (set(declared.deny_list) - set(policy.deny_list))
-            | (set(declared.approval_list) - set(policy.approval_list))
-        )
+        lifted = _lifted_patterns(declared, policy)
         if lifted:
             logger.warning(
                 "tap_stored_policy_lifts_declared_patterns", scope=scope, target_id=target_id, patterns=lifted

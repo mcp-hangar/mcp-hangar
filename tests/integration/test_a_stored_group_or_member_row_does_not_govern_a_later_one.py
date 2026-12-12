@@ -46,9 +46,10 @@ from mcp_hangar.application.commands.crud_handlers import (
     RemoveGroupMemberHandler,
 )
 from mcp_hangar.application.commands.reload_handler import ReloadConfigurationHandler
+from mcp_hangar.auth import policy_projection
 from mcp_hangar.auth.bootstrap import _replay_tap_policies
-from mcp_hangar.auth.commands.commands import SetToolAccessPolicyCommand
-from mcp_hangar.auth.commands.handlers import SetToolAccessPolicyHandler
+from mcp_hangar.auth.commands.commands import ClearToolAccessPolicyCommand, SetToolAccessPolicyCommand
+from mcp_hangar.auth.commands.handlers import ClearToolAccessPolicyHandler, SetToolAccessPolicyHandler
 from mcp_hangar.auth.infrastructure.sqlite_tap_store import SQLiteToolAccessPolicyStore
 from mcp_hangar.domain.events import ToolAccessPolicySet
 from mcp_hangar.domain.services.tool_access_resolver import get_tool_access_resolver, reset_tool_access_resolver
@@ -358,6 +359,46 @@ class TestAGroupRow:
         for tool in tools:
             assert restarted.is_tool_allowed(tool) is written.is_tool_allowed(tool), tool
             assert restarted.requires_approval(tool) is written.requires_approval(tool), tool
+
+    def test_a_second_write_and_a_clear_on_the_replica_that_took_the_first(self, gateway: _Gateway) -> None:
+        """The second write starts from the merged policy in force; the clear gives back exactly the file's."""
+        declared = _file(LATER, group_tools=FILE_TOOLS)
+        gateway.start(declared)
+        gateway.set_over_rest("group", GROUP, ROWS["broader"])
+        gateway.set_over_rest("group", GROUP, ToolAccessPolicy(deny_list=("add",)))
+
+        tools = ("add", "internal_audit", "refund_payment", "other_report")
+        written = _assert_keeps_the_files_patterns("group")
+        assert not written.is_tool_allowed("add"), "the second write did not narrow"
+        gateway.start(declared)
+        restarted = _assert_keeps_the_files_patterns("group")
+        for tool in tools:
+            assert restarted.is_tool_allowed(tool) is written.is_tool_allowed(tool), tool
+            assert restarted.requires_approval(tool) is written.requires_approval(tool), tool
+
+        ClearToolAccessPolicyHandler(tap_store=gateway.store, event_bus=Mock()).handle(
+            ClearToolAccessPolicyCommand(scope="group", target_id=GROUP)
+        )
+        _assert_exactly_the_files_policy("group")
+        assert gateway.store.get_policy("group", GROUP) is None
+
+    def test_a_write_the_file_narrows_is_logged_with_what_it_kept(
+        self, gateway: _Gateway, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        gateway.start(_file(LATER, group_tools={"allow_list": ["add", "refund_*"], **FILE_TOOLS}))
+        log = Mock()
+        monkeypatch.setattr(policy_projection, "logger", log)
+
+        gateway.set_over_rest(
+            "group", GROUP, ToolAccessPolicy(allow_list=("refund_*",), deny_list=("internal_*", "add"))
+        )
+        assert not log.warning.called, "a write that only narrows is not reported as narrowed"
+
+        gateway.set_over_rest("group", GROUP, ToolAccessPolicy(allow_list=("*",)))
+        ((event,), fields) = log.warning.call_args
+        assert event == "tap_stored_group_policy_narrowed"
+        assert fields["kept_patterns"] == ["internal_*"]
+        assert fields["kept_allow_list"] is True
 
     def test_a_peers_row_only_narrows_here(self, gateway: _Gateway) -> None:
         from mcp_hangar.auth.policy_projection import ToolAccessPolicyProjection
