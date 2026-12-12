@@ -378,6 +378,13 @@ jobs:
           python -m pip install --upgrade pip
           pip install -e .
 
+      # A client the suite times out is not stopped: only its `sh -c` wrapper
+      # is killed, the harness finishes and its verdict counts, but the suite
+      # reads the wrapper's exit code (0) and drops the client's stderr. At the
+      # default 30 s a slow runner, where every scenario needs 31-34 s, hid
+      # every harness failure that way (#2373). 120 s lies above the harness's
+      # 90 s wait for its gateway plus the start, list and call after it, so a
+      # failed client is reported with its reason and the gateway log.
       - name: Run the conformance suite against Hangar as a client
         env:
           SELECT: ${{ matrix.select }}
@@ -386,6 +393,7 @@ jobs:
           # shellcheck disable=SC2086 # SELECT is a list of flags
           npx -y "@modelcontextprotocol/conformance@${SUITE}" client \
             --command "python tests/conformance/hangar_client.py" \
+            --timeout 120000 \
             $SELECT \
             --expected-failures "tests/conformance/baseline-client-${REVISION}.yml" \
             --output-dir conformance-results
