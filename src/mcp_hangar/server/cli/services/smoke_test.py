@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from rich.console import Console
+from rich.markup import escape
 from rich.progress import BarColumn, Progress, SpinnerColumn, TextColumn
 
 from ....domain.exceptions import CannotStartMcpServerError, McpServerStartError
@@ -53,6 +54,8 @@ class McpServerTestResult:
     digests: dict[str, str] = field(default_factory=dict)
     #: `{tool: definition}` beside the digests, for the description screen at first pin (#1803).
     definitions: dict[str, Any] = field(default_factory=dict)
+    #: `{tool: error type}` for each tool left out of the pins because the gateway cannot serve it (#2405).
+    skipped: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass
@@ -141,10 +144,11 @@ def _test_single_mcp_server(
                 # Read the tools before stopping: this is the only moment in
                 # `init` where every server is up, and a pin taken later would
                 # mean starting the fleet twice.
-                from .pinning import digest_tools, tool_definitions
+                from .pinning import digest_tools, skipped_tools, tool_definitions
 
                 digests = digest_tools(mcp_server)
                 definitions = tool_definitions(mcp_server)
+                skipped = skipped_tools(mcp_server)
 
                 # Stop mcp_server after successful test
                 try:
@@ -159,6 +163,7 @@ def _test_single_mcp_server(
                     duration_ms=duration_ms,
                     digests=digests,
                     definitions=definitions,
+                    skipped=skipped,
                 )
             time.sleep(0.1)
 
@@ -247,6 +252,8 @@ def run_smoke_test(
     Returns:
         SmokeTestResult with all MCP server results.
     """
+    from .pinning import describe_skipped  # pinning imports this module
+
     if console is None:
         console = Console()
 
@@ -287,6 +294,8 @@ def run_smoke_test(
             # Show result immediately
             if result.success:
                 console.print(f"  [green]OK[/green] {mcp_server_id} ready ({result.duration_ms:.0f}ms)")
+                for line in describe_skipped(mcp_server_id, result.skipped):
+                    console.print(f"  [yellow]SKIPPED[/yellow] {escape(line)} -- not pinned")
             else:
                 console.print(f"  [red]FAIL[/red] {mcp_server_id}: {result.error}")
                 if result.suggestion:

@@ -23,9 +23,14 @@ description reads like an instruction to the agent are printed as `flagged`
 with each cue and the text that matched (`"flagged"` under `--json`). The
 screen does not change the exit code.
 
+A tool whose definition the gateway cannot serve (#2404) is skipped alone: it
+is printed as `skipped` with the error type, never its definition (`"skipped"`
+under `--json`), the server's other tools are still digested and pinned, and a
+pin it already has is kept (#2405).
+
 Exit codes: 0 agreement (or a successful write), 1 drift, 2 the question could
-not be answered -- no such config, unreadable YAML, unknown `--server`, or a
-server that never came up.
+not be answered -- no such config, unreadable YAML, unknown `--server`, a
+server that never came up, or a tool that was skipped.
 
 Streams (#1236): the answer -- digests, the drift report, what `--write` did and
 which servers could not be asked -- goes to stdout. Log output and the usage
@@ -40,9 +45,9 @@ line printed at every level and no control could turn it down.
 `--quiet` (before or after `pin`) means two things. Log output drops to errors
 only, whatever level the other controls chose. The lines that only confirm
 success are dropped too: "every pinned tool still matches its pin.", "pinned
-<server>: N tool(s)" and the backup note. Digests, drift and unreachable servers
-always print, because they are the answer; so does `--json`, which is never
-trimmed.
+<server>: N tool(s)" and the backup note. Digests, drift, skipped tools and
+unreachable servers always print, because they are the answer; so does
+`--json`, which is never trimmed.
 """
 
 from __future__ import annotations
@@ -62,11 +67,13 @@ from ..services.pinning import (
     Flagged,
     Observation,
     describe_cues,
+    describe_skipped,
     find_drift,
     merge_pins,
     observe_digests,
     observed_definitions,
     screen_first_pins,
+    skipped_json,
     write_config_with_pins,
 )
 
@@ -184,6 +191,19 @@ def _print_flagged(flagged: Flagged) -> None:
             console.print(f"[yellow]flagged[/yellow] {escape(line)}")
 
 
+def _print_skipped(observations: list[Observation]) -> None:
+    """Name each tool skipped because its definition cannot be served (#2405). Never trimmed by --quiet."""
+    for observation in observations:
+        if observation.ok:
+            for line in describe_skipped(observation.mcp_server_id, observation.skipped):
+                console.print(f"[red]skipped[/red] {escape(line)}")
+
+
+def _exit_code(observations: list[Observation], failed: list[Observation]) -> int | None:
+    """2 when a server or a tool could not be asked, else None."""
+    return 2 if failed or any(o.skipped for o in observations if o.ok) else None
+
+
 def _report_digests(
     observations: list[Observation], failed: list[Observation], flagged: Flagged, as_json: bool
 ) -> None:
@@ -195,6 +215,7 @@ def _report_digests(
                 {
                     "digests": digests,
                     "flagged": _flagged_json(flagged),
+                    "skipped": skipped_json(observations),
                     "unreachable": {o.mcp_server_id: o.error for o in failed},
                 }
             )
@@ -203,11 +224,12 @@ def _report_digests(
         if digests:
             console.print(yaml.safe_dump(digests, default_flow_style=False, sort_keys=True).rstrip())
         _print_flagged(flagged)
+        _print_skipped(observations)
         for observation in failed:
             console.print(f"[red]{observation.mcp_server_id}: {observation.error}[/red]")
 
     # A digest nobody could compute is not an answer to "what should I pin".
-    raise typer.Exit(2 if failed else 0)
+    raise typer.Exit(_exit_code(observations, failed) or 0)
 
 
 def _report_write(
@@ -233,6 +255,7 @@ def _report_write(
                     "written": written,
                     "flagged": _flagged_json(flagged),
                     "backup": str(backup),
+                    "skipped": skipped_json(observations),
                     "unreachable": {o.mcp_server_id: o.error for o in failed},
                 }
             )
@@ -242,12 +265,13 @@ def _report_write(
             for server_id, count in sorted(written.items()):
                 console.print(f"[green]pinned[/green] {server_id}: {count} tool(s)")
         _print_flagged(flagged)
+        _print_skipped(observations)
         for observation in failed:
             console.print(f"[red]{observation.mcp_server_id}: {observation.error} -- pins left as they were[/red]")
         if not quiet:
             console.print(f"[dim]previous config kept at {backup}; comments and key order are not preserved[/dim]")
 
-    raise typer.Exit(2 if failed else 0)
+    raise typer.Exit(_exit_code(observations, failed) or 0)
 
 
 def _report_check(
@@ -273,6 +297,7 @@ def _report_check(
                         }
                         for d in drift
                     ],
+                    "skipped": skipped_json(observations),
                     "unreachable": {o.mcp_server_id: o.error for o in failed},
                 }
             )
@@ -284,14 +309,13 @@ def _report_check(
             console.print(
                 f"[red]drift[/red] {d.mcp_server_id}.{d.tool}{via}\n  pinned:   {d.expected}\n  serving:  {observed}"
             )
+        _print_skipped(observations)
         for observation in failed:
             console.print(f"[red]{observation.mcp_server_id}: {observation.error}[/red]")
-        if not drift and not failed and not quiet:
+        if not drift and _exit_code(observations, failed) is None and not quiet:
             console.print("[green]every pinned tool still matches its pin.[/green]")
 
-    if failed:
-        raise typer.Exit(2)
-    raise typer.Exit(1 if drift else 0)
+    raise typer.Exit(_exit_code(observations, failed) or (1 if drift else 0))
 
 
 __all__ = ["pin_command"]
