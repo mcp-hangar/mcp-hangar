@@ -2591,6 +2591,21 @@ def _not_visible(scope_id: str, spec: dict[str, Any], names: frozenset[str]) -> 
     return {name for name in names if not policy.is_tool_allowed(name)}
 
 
+def _auth_section(full_config: dict[str, Any]) -> None:
+    """Read `auth` as boot reads it, so a reload and `config check` refuse what boot refuses (#2394).
+
+    Nothing here applies it: a reload does not change authentication.
+    """
+    section = full_config.get("auth")
+    if not isinstance(section, dict):
+        return
+    try:
+        from ..auth.config import parse_auth_config
+    except ImportError:  # no auth component, so boot does not read the section either
+        return
+    parse_auth_config(section)
+
+
 def check_process_config(full_config: dict[str, Any]) -> None:
     """Refuse a configuration whose process-wide sections cannot be applied, and apply none.
 
@@ -2608,6 +2623,7 @@ def check_process_config(full_config: dict[str, Any]) -> None:
 
     configured_topology_mode(full_config)
     required_catalogue(full_config)
+    _auth_section(full_config)
     _param_validation_required(full_config)
     _max_links_per_tenant(full_config)
     _max_response_bytes(full_config)
