@@ -259,16 +259,15 @@ class TestTheL7ScanReadsTheAnswers:
         assert "with inputResponses" in violations[0] and "exceeds limit of 70" in violations[0]
 
     def test_answers_that_cannot_be_serialized_fail_closed(self) -> None:
-        nested: dict[str, Any] = {}
-        cursor = nested
-        for _ in range(2000):
-            cursor["n"] = {}
-            cursor = cursor["n"]
+        # A cycle fails on every Python; nesting depth does not (3.14 encodes far deeper).
+        circular: dict[str, Any] = {}
+        circular["self"] = circular
 
-        decision = evaluate("ask", {}, _policy(max_payload_bytes=10_000), input_responses=nested)
+        decision = evaluate("ask", {}, _policy(max_payload_bytes=10_000), input_responses=circular)
 
         assert decision.action is ToolAction.DENY
         assert decision.inspection_failed is True
+        assert "inputResponses could not be serialized for policy inspection" in decision.reasons
 
     def test_no_argument_rules_means_no_scan(self) -> None:
         assert scan_arguments({}, ArgumentRules(), SECRET_ANSWERS) == []
