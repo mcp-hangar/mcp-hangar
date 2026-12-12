@@ -428,6 +428,8 @@ set_group_owners(_groups_owning)
 _TOOL_ACCESS_DENIED = "Tool not available for this mcp_server"
 #: The `error_type` of a tool withheld for its header annotations (#2253).
 _HEADER_WITHHELD = "ToolHeaderWithheldError"
+#: The `error_type` of a tool whose upstream definition cannot be served (#2398, #2399).
+_DEFINITION_INVALID = "ToolDefinitionInvalidError"
 
 
 def _withdrawn_message(tool: str) -> str:
@@ -766,6 +768,8 @@ class _CallPipeline:
     digest_pin_deferred: bool = False
     #: True when the header verdict had no schema to judge; re-run after the cold start (#2253).
     header_exposure_deferred: bool = False
+    #: True when the target was not READY to judge the tool's definition on; re-run after the cold start.
+    definition_deferred: bool = False
     #: Set by _gate_tenant_budget: the token taken from the caller's tenant
     #: budget, given back if a later gate refuses the call (#1445).
     reservation: Reservation | None = None
@@ -2794,6 +2798,45 @@ class BatchExecutor:
             f"Tool '{p.call.tool}' is withheld: its header annotations could not be checked", _HEADER_WITHHELD
         )
 
+    def _gate_definition(self, p: "_CallPipeline") -> CallResult | None:
+        """Refuse a tool whose upstream definition cannot be served (#2398, #2399).
+
+        The projection registry leaves such a tool out of every listing and
+        keeps why. Without this gate a call of it went through: a tool with no
+        projection reads as "not discovered yet, do not block". It holds in
+        every enforcement mode, pinned or not (ADR-033). Asked here only of a
+        READY server, whose verdict is its current listing's, so the call is
+        refused before an approval is asked for it. Any other server is asked by
+        `_gate_deferred_definition` after the cold start: a stopped server's
+        verdict is its last run's, and refusing on it would refuse a tool the
+        upstream has since fixed with a call that never starts the server.
+        """
+        state = getattr(getattr(p.mcp_server_obj, "state", None), "value", None)
+        if state != "ready":
+            p.definition_deferred = True
+            p.note(Gate.DEFERRED, "catalogue_not_loaded")
+            return None
+        return self._refuse_invalid_definition(p)
+
+    def _gate_deferred_definition(self, p: "_CallPipeline") -> CallResult | None:
+        """Run the definition check the cold start made current (#2398, #2399)."""
+        if not p.definition_deferred:
+            p.note(Gate.SKIP, "not_deferred")
+            return None
+        return self._refuse_invalid_definition(p)
+
+    @staticmethod
+    def _refuse_invalid_definition(p: "_CallPipeline") -> CallResult | None:
+        server = p.target_server_id or p.call.mcp_server
+        if p.proj_registry.invalid_definition(server, p.call.tool) is None:
+            return None
+        # debug: the refusal is reported by `batch_call_refused`; the verdict by `tool_definition_withheld`.
+        logger.debug("tool_definition_invalid_rejected", mcp_server_id=server, tool=p.call.tool)
+        return p.refuse(
+            f"Tool '{p.call.tool}' is withheld: its definition from the upstream could not be validated",
+            _DEFINITION_INVALID,
+        )
+
     def _gate_cancelled_after_cold_start(self, p: "_CallPipeline") -> CallResult | None:
         # The budget is the call's own clock (#2271): the batch's deadline does
         # not set the cancel event, and a hold does not spend the budget.
@@ -3361,6 +3404,7 @@ _GATES = (
     BatchExecutor._gate_resolve_target,
     BatchExecutor._gate_tool_access,
     BatchExecutor._gate_withdrawal,
+    BatchExecutor._gate_definition,
     BatchExecutor._gate_digest_pin,
     BatchExecutor._gate_header_exposure,
     BatchExecutor._gate_circuit_breaker,
@@ -3368,6 +3412,7 @@ _GATES = (
     BatchExecutor._gate_tenant_budget,
     BatchExecutor._gate_approval,
     BatchExecutor._gate_cold_start,
+    BatchExecutor._gate_deferred_definition,
     BatchExecutor._gate_deferred_digest_pin,
     BatchExecutor._gate_deferred_header_exposure,
     BatchExecutor._gate_cancelled_after_cold_start,

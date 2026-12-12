@@ -11,12 +11,14 @@ Thread-safe: uses RLock throughout.
 
 from __future__ import annotations
 
+import json
 import logging
 import threading
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Literal
 
+from ..._sdk_compat import Tool as MCPTool
 from ...domain.contracts.withdrawals import IWithdrawalOverlay
 from ...domain.services.digest_computation import compute_tool_digest
 from ...domain.value_objects.tool_digest import DigestEnforcement, ToolDigest
@@ -69,6 +71,9 @@ WITHHELD_DIGEST_DRIFT = "digest_drift"
 #: the server's pins do not admit under ``new_tools: withhold`` (#2033).
 WITHHELD_WITHDRAWN = "withdrawn"
 
+#: Why a listing withholds a tool whose upstream definition cannot be served (#2398, #2399).
+WITHHELD_INVALID_DEFINITION = "invalid_definition"
+
 #: The digest registered for a pin the configuration loader could not read
 #: (#2036). No definition hashes to it, so the tool reads as drifted from its pin
 #: -- withheld under `block`, reported under `audit` -- and, under
@@ -102,6 +107,30 @@ def pinned_definition(tool: Mapping[str, Any]) -> dict[str, Any]:
     ``hangar_tools`` and REST), which therefore stay.
     """
     return {key: tool[key] for key in PINNED_TOOL_FIELDS if key in tool}
+
+
+def definition_fault(tool: Mapping[str, Any]) -> str | None:
+    """Why *tool* cannot be served, as the error type that said so, or None when it can (#2398, #2399).
+
+    A definition is served when it encodes as UTF-8 JSON, validates as an MCP
+    ``Tool`` and has a digest. A lone surrogate in any field has no UTF-8
+    encoding, so no response can carry it and no digest covers it; a
+    description that is not a string is not a ``Tool``. The whole definition is
+    checked, not only the fields a pin serves (ADR-033: such a tool fails
+    closed alone, in every enforcement mode, pinned or not).
+    """
+    try:
+        json.dumps(tool, ensure_ascii=False).encode("utf-8")
+        MCPTool.model_validate(dict(tool))
+        compute_tool_digest(dict(tool))
+    except (ValueError, TypeError) as exc:  # pydantic's ValidationError is a ValueError
+        return type(exc).__name__
+    return None
+
+
+def shown_name(name: object) -> str:
+    """*name* as a listing or a log may carry it: a lone surrogate as its ``\\ud800`` escape (#2398)."""
+    return str(name).encode("utf-8", "backslashreplace").decode("utf-8")
 
 
 class _AllTenants:
@@ -183,6 +212,10 @@ class ToolProjectionRegistry(IWithdrawalOverlay):
         # not listed, and put back by `restore_server` when a server is
         # registered again under that name. A build for the server discards them.
         self._removed: dict[str, dict[tuple[str, str], ToolProjection]] = {}
+        # Tools discovered with a definition that cannot be served, and the error
+        # type that said so (#2398, #2399): projected nowhere, refused on a call.
+        # Replaced per server with its projections.
+        self._invalid: dict[tuple[str, str], str] = {}
         # Config-withdrawal overlay: (mcp_server, kind, name) -> set of tenant_ids
         # or _ALL_TENANTS sentinel. Populated at config-load time; re-applied on
         # every reload. _ALL_TENANTS means withdrawn for every tenant.
@@ -233,7 +266,11 @@ class ToolProjectionRegistry(IWithdrawalOverlay):
     ) -> None:
         """Populate projections for *mcp_server* from its discovered tools.
 
-        Existing projections for *mcp_server* are replaced atomically.
+        Existing projections for *mcp_server* are replaced atomically. A tool
+        whose definition cannot be served (:func:`definition_fault`) is not
+        projected and is recorded for :meth:`invalid_definition`; every other
+        tool is projected as discovered, so one such tool does not keep the
+        server's catalogue at its last good refresh (#2398).
 
         Args:
             mcp_server: Owning mcp_server identifier.
@@ -247,8 +284,13 @@ class ToolProjectionRegistry(IWithdrawalOverlay):
         tenant_overrides = tenant_overrides or {}
 
         new_projections: dict[tuple[str, str], ToolProjection] = {}
+        invalid: dict[tuple[str, str], str] = {}
         for tool_schema in tools:
             tool_dict = tool_schema.to_dict()
+            fault = definition_fault(tool_dict)
+            if fault is not None:
+                invalid[(mcp_server, tool_schema.name)] = fault
+                continue
             digest = compute_tool_digest(tool_dict)
             base_status: Literal["active", "withdrawn"] = status_overrides.get(tool_schema.name, "active")
             per_tenant = dict(tenant_overrides.get(tool_schema.name, {}))
@@ -268,6 +310,8 @@ class ToolProjectionRegistry(IWithdrawalOverlay):
             for k in stale_keys:
                 del self._projections[k]
             self._projections.update(new_projections)
+            known = {key: self._invalid.pop(key) for key in [k for k in self._invalid if k[0] == mcp_server]}
+            self._invalid.update(invalid)
             self._removed.pop(mcp_server, None)
             self._built = True
             self._projected.add(mcp_server)
@@ -278,7 +322,22 @@ class ToolProjectionRegistry(IWithdrawalOverlay):
                     "tool_count": len(new_projections),
                 },
             )
+        for (server, tool), fault in invalid.items():
+            if known.get((server, tool)) != fault:
+                # Once per change, never the definition: it is the text that could not be served.
+                logger.warning(
+                    "tool_definition_withheld mcp_server_id=%s tool=%s error_type=%s",
+                    server,
+                    shown_name(tool),
+                    fault,
+                    extra={"mcp_server_id": server, "tool": shown_name(tool), "error_type": fault},
+                )
         _projection_changed()
+
+    def invalid_definition(self, mcp_server: str, tool: str) -> str | None:
+        """The error type that kept *tool* of *mcp_server* out of the projection, or None (#2398, #2399)."""
+        with self._lock:
+            return self._invalid.get((mcp_server, tool))
 
     def forget_server(self, mcp_server: str) -> bool:
         """Drop *mcp_server*'s projections, because it left the fleet (#2088).
@@ -295,6 +354,9 @@ class ToolProjectionRegistry(IWithdrawalOverlay):
             Whether anything was dropped. Listeners are told only then.
         """
         with self._lock:
+            # A verdict is not kept aside: a copy added back is judged on its own start.
+            for key in [k for k in self._invalid if k[0] == mcp_server]:
+                del self._invalid[key]
             stale_keys = [k for k in self._projections if k[0] == mcp_server]
             if stale_keys:
                 self._removed.pop(mcp_server, None)  # re-inserted as the newest
@@ -866,6 +928,10 @@ class ToolProjectionRegistry(IWithdrawalOverlay):
         optional field. Pins a member inherits from the groups that own it are
         not shown here.
 
+        A tool whose definition cannot be served (:func:`definition_fault`)
+        gets ``withheld``: :data:`WITHHELD_INVALID_DEFINITION`, no digest, and
+        its ``name`` as :func:`shown_name` gives it (#2398, #2399).
+
         ``withheld`` is :data:`WITHHELD_DIGEST_DRIFT` when the tool drifted from
         a blocking pin on *named*, *served_by* or one of *groups* (the groups
         that own the server named), as :meth:`drifted_pin` decides (#1776). A
@@ -881,6 +947,8 @@ class ToolProjectionRegistry(IWithdrawalOverlay):
             projection = self._projections.get((server, name))
         if projection is not None and projection.schema == dict(tool):
             digest = projection.digest.sha256
+        elif definition_fault({"description": "", "inputSchema": {}, **tool}) is not None:  # the catalogue's defaults
+            return {"name": shown_name(name), "withheld": WITHHELD_INVALID_DEFINITION}
         else:
             digest = compute_tool_digest(dict(tool)).sha256
         fields = {"digest": digest}
@@ -998,6 +1066,7 @@ class ToolProjectionRegistry(IWithdrawalOverlay):
         with self._lock:
             self._projections.clear()
             self._removed.clear()
+            self._invalid.clear()
             self._config_withdrawals.clear()
             self._runtime_withdrawals.clear()
             self._config_pins.clear()
