@@ -1984,8 +1984,12 @@ class McpServer(AggregateRoot):
         l7_approval_id: str | None,
         correlation_id: str,
         identity_context_dict: dict[str, Any] | None,
+        input_responses: Any = None,
     ) -> None:
         """Apply the attached MCPEgressPolicy verdict for one tool call.
+
+        A SEP-2322 retry's ``input_responses`` are read by the argument rules
+        with its arguments (#2342).
 
         Extracted from invoke_tool when the approval wiring (#921) pushed it
         over the complexity baseline that told us to split before extending.
@@ -2006,7 +2010,8 @@ class McpServer(AggregateRoot):
 
             from ..policies.egress_l7 import PolicyMode, ToolAction, evaluate
 
-            decision = evaluate(tool_name, arguments, self._l7_policy, get_routing_headers())
+            headers = get_routing_headers()
+            decision = evaluate(tool_name, arguments, self._l7_policy, headers, input_responses=input_responses)
             would_block = decision.action in (ToolAction.DENY, ToolAction.REQUIRE_APPROVAL)
             if would_block:
                 if self._l7_policy.mode is PolicyMode.AUDIT:
@@ -2174,7 +2179,14 @@ class McpServer(AggregateRoot):
         idt_ctx = get_identity_context()
         identity_context_dict = idt_ctx.to_dict() if idt_ctx else None
 
-        self._enforce_l7_policy(tool_name, arguments, l7_approval_id, correlation_id, identity_context_dict)
+        self._enforce_l7_policy(
+            tool_name,
+            arguments,
+            l7_approval_id,
+            correlation_id,
+            identity_context_dict,
+            input_responses=(upstream_input or {}).get("inputResponses"),
+        )
 
         # Wait outside the invocation lock so a concurrent starter can finalize
         # state and signal every cold-start waiter. A call, so a DEAD server

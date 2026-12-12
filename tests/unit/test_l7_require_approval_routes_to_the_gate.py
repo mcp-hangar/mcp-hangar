@@ -83,7 +83,9 @@ def _unrestricted_resolver():
 
 
 def _call(tool: str):
-    return SimpleNamespace(mcp_server="egress-demo", tool=tool, arguments={}, call_id="c1", index=0)
+    return SimpleNamespace(
+        mcp_server="egress-demo", tool=tool, arguments={}, call_id="c1", index=0, input_responses=None
+    )
 
 
 class _Repo:

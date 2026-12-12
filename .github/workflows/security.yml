@@ -173,4 +173,7 @@ jobs:
         with:
           name: sbom
           path: sbom-python.json
-          retention-days: 90
+          # Regenerated on every PR push and read by no later run; the release
+          # workflow produces the SBOM that ships. 90 days kept thousands of
+          # copies in the artifact list (#2396).
+          retention-days: 7

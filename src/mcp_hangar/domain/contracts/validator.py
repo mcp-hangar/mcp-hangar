@@ -16,6 +16,19 @@ from typing import Any, Literal, Protocol, runtime_checkable
 _INT32_MIN = -2_147_483_648
 _INT32_MAX = 2_147_483_647
 
+#: The parts of a request an interceptor pass can judge.
+Part = Literal["arguments", "inputResponses"]
+
+
+def inspects_input_responses(interceptor: object) -> bool:
+    """Whether a validator or mutator opted in to a retry's ``inputResponses`` (#2342).
+
+    Read as an optional attribute, absent meaning no, so an interceptor written
+    before answers existed keeps judging arguments alone and still satisfies the
+    runtime-checkable protocol.
+    """
+    return getattr(interceptor, "inspects_input_responses", False) is True
+
 
 @dataclass(frozen=True)
 class ValidationContext:
@@ -26,12 +39,17 @@ class ValidationContext:
         direction: Whether this is a request or response payload.
         payload: The JSON-serializable payload to validate.
         correlation_id: Request correlation ID for audit trail linkage.
+        part: What this pass judges. ``arguments`` is the call as every
+            validator sees it. ``inputResponses`` is a SEP-2322 retry's answers,
+            passed only to a validator that opts in (#2342): the payload is then
+            the request as sent upstream, its arguments and its answers.
     """
 
     method: str
     direction: Literal["request", "response"]
     payload: dict[str, Any]
     correlation_id: str
+    part: Part = "arguments"
 
     def __post_init__(self) -> None:
         if not self.method:

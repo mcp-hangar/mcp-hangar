@@ -13,9 +13,10 @@ own sealed ``requestState`` back with the answers.
 - Its retry completes, ``state-ok``: the upstream verified its own state, so
   the gateway handed it back byte for byte.
 - Another tenant replaying that state, and a tampered state, get ``-32602``.
-- With an L7 egress policy on the upstream, a retry that carries answers is
-  refused before dispatch (the owner's decision on #2313: no L7 rule reads
-  ``inputResponses`` yet).
+- With an L7 egress policy on the upstream, the policy reads the answers
+  (#2342): an answer it allows reaches the upstream, one with a secret it scans
+  for is refused in Enforce and passes in Audit, and the size limit counts the
+  answers with the arguments.
 - A 2025-11-25 caller gets a tool error that says why, not the result.
 
 Skip-safe like the rest of the tier. Run with::
@@ -182,8 +183,8 @@ def _first_round(door: _FrontDoor) -> dict[str, Any]:
     return dict(payload["result"])
 
 
-def _retry(door: _FrontDoor, state: str, *, key: str | None = None) -> dict[str, Any]:
-    params = {"name": _TOOL, "arguments": {}, "inputResponses": {"q": _ANSWER}, "requestState": state}
+def _retry(door: _FrontDoor, state: str, *, key: str | None = None, answer: dict[str, Any] = _ANSWER) -> dict[str, Any]:
+    params = {"name": _TOOL, "arguments": {}, "inputResponses": {"q": answer}, "requestState": state}
     return _payload(_post(door, "tools/call", params, {"elicitation": {}}, key=key))
 
 
@@ -217,21 +218,55 @@ def test_another_tenant_and_a_tampered_state_are_refused(front_door: _FrontDoor)
         assert payload["error"]["message"] == "Invalid or expired requestState"
 
 
-def test_a_policy_governed_upstream_refuses_the_answers(front_door: _FrontDoor) -> None:
-    from mcp_hangar.fastmcp_server.input_required_relay import UNINSPECTED_TEXT
+#: A JWT-shaped value, which the L7 ``jwt`` secret-pattern group matches.
+_JWT = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ0ZXN0In0.c2lnbmF0dXJlLXZhbHVl"
+_SECRET_ANSWER = {"action": "accept", "content": {"item": _JWT}}
 
-    path = f"{front_door.base_url}/api/mcp_servers/asking/l7_policy"
-    headers = {"X-API-Key": front_door.admin_key}
-    policy = {"tools": {"allow": [_TOOL]}, "defaultAction": "Allow", "mode": "Enforce"}
+
+def _with_policy(door: _FrontDoor, policy: dict[str, Any], answer: dict[str, Any]) -> dict[str, Any]:
+    path = f"{door.base_url}/api/mcp_servers/asking/l7_policy"
+    headers = {"X-API-Key": door.admin_key}
     put = httpx.put(path, json=policy, headers=headers, timeout=30)
     assert put.status_code in (200, 204), put.text[:300]
     try:
-        payload = _retry(front_door, _first_round(front_door)["requestState"])
+        return _retry(door, _first_round(door)["requestState"], answer=answer)
     finally:
         httpx.delete(path, headers=headers, timeout=30)
 
+
+def _completed(payload: dict[str, Any]) -> None:
+    assert "error" not in payload, payload
+    assert payload["result"].get("isError") is not True, payload
+    text = payload["result"]["content"][0]["text"]
+    assert text.startswith("state-ok round-1 "), text
+
+
+@pytest.mark.parametrize("mode", ["Enforce", "Audit"])
+def test_a_policy_governed_upstream_gets_the_answers_it_allows(front_door: _FrontDoor, mode: str) -> None:
+    policy = {"arguments": {"secretPatterns": ["jwt"]}, "defaultAction": "Allow", "mode": mode}
+
+    _completed(_with_policy(front_door, policy, _ANSWER))
+
+
+def test_an_answer_with_a_secret_is_refused_in_enforce_and_passes_in_audit(front_door: _FrontDoor) -> None:
+    enforce = {"arguments": {"secretPatterns": ["jwt"]}, "defaultAction": "Allow", "mode": "Enforce"}
+    audit = {**enforce, "mode": "Audit"}
+
+    refused = _with_policy(front_door, enforce, _SECRET_ANSWER)
+    assert refused["result"]["isError"] is True, refused
+    assert refused["result"]["content"][0]["text"].startswith("Refused by MCP Hangar (l7): deny"), refused
+    assert _JWT not in json.dumps(refused)
+    _completed(_with_policy(front_door, audit, _SECRET_ANSWER))
+
+
+def test_the_size_limit_counts_the_answers(front_door: _FrontDoor) -> None:
+    # Room for the empty arguments, not for the arguments and the answer.
+    policy = {"arguments": {"maxPayloadBytes": 16}, "defaultAction": "Allow", "mode": "Enforce"}
+
+    payload = _with_policy(front_door, policy, _ANSWER)
+
     assert payload["result"]["isError"] is True, payload
-    assert payload["result"]["content"][0]["text"] == UNINSPECTED_TEXT
+    assert payload["result"]["content"][0]["text"].startswith("Refused by MCP Hangar (l7): deny"), payload
 
 
 def test_a_2025_11_25_caller_gets_a_tool_error_that_says_why(front_door: _FrontDoor) -> None:
