@@ -2,7 +2,9 @@
 
 The request-side counterpart to ``ResponseTruncator`` (which caps response size).
 Denies ``tools/call`` requests whose JSON-encoded payload exceeds a byte limit,
-guarding upstream servers from oversized arguments. Fail-closed (``fail_open`` is
+guarding upstream servers from oversized arguments. It opts in to a SEP-2322
+retry's ``inputResponses`` (#2342): that pass's payload holds the arguments and
+the answers, so both count against one limit. Fail-closed (``fail_open`` is
 False), so a serialization error also denies.
 """
 
@@ -36,6 +38,10 @@ class PayloadSizeValidator:
     @property
     def fail_open(self) -> bool:
         return False
+
+    @property
+    def inspects_input_responses(self) -> bool:
+        return True
 
     def validate(self, context: ValidationContext) -> ValidationResult:
         size = len(json.dumps(context.payload).encode("utf-8"))

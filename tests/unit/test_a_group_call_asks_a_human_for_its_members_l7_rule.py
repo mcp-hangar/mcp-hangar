@@ -107,7 +107,7 @@ def _governance(named: str, *, is_group: bool, target: str, repo: _Repo, tool: s
 
 
 def _call(named: str, tool: str) -> Any:
-    return SimpleNamespace(mcp_server=named, tool=tool, arguments={}, call_id="c1", index=0)
+    return SimpleNamespace(mcp_server=named, tool=tool, arguments={}, call_id="c1", index=0, input_responses=None)
 
 
 def _executor() -> BatchExecutor:
