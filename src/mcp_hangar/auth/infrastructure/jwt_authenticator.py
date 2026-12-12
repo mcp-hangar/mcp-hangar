@@ -232,6 +232,17 @@ class JWTAuthenticator(IAuthenticator):
 
         claims = self._validator.validate(token)
 
+        # A `cnf` claim (RFC 7800) binds the token to a key, such as a DPoP key
+        # (`jkt`, RFC 9449) or a client certificate (`x5t#S256`, RFC 8705), and
+        # its issuer meant it to be used only with proof of that key. Hangar
+        # checks no such proof, so it refuses the token rather than accept it
+        # as a plain Bearer token (#2402).
+        if "cnf" in claims:
+            raise InvalidCredentialsError(
+                message=("Token is bound to a key by its cnf claim; Hangar accepts only Bearer tokens without one"),
+                auth_method="jwt",
+            )
+
         # Enforce token lifetime before creating principal
         self._enforce_token_lifetime(claims)
 

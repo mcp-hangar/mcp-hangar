@@ -407,10 +407,15 @@ def _clock_skew_leeway(value: Any, where: str) -> int:
     return value
 
 
-def _opa_require_both(raw: Any) -> bool:
-    """`auth.opa.require_both`, refused unless a boolean: a string "true" read as truthy would be a guess (#2081)."""
+def _boolean(raw: Any, where: str) -> bool:
+    """A boolean `auth` setting, refused unless a YAML boolean (#2081, #2394).
+
+    Read by truthiness, `"false"`, `"no"` and `"0"` turn a setting on. ADR-032
+    §3: in 2.x a value that is not a YAML boolean is refused, an interpolated
+    `${VAR}` included, since interpolation always yields a string.
+    """
     if not isinstance(raw, bool):
-        raise ConfigurationError(f"auth.opa.require_both must be true or false, got {raw!r}")
+        raise ConfigurationError(f"{where} must be true or false (a YAML boolean, not a string), got {raw!r}")
     return raw
 
 
@@ -443,7 +448,7 @@ def parse_auth_config(config_dict: dict[str, Any] | None) -> AuthConfig:
     # Parse rate limit config
     rate_limit_dict = config_dict.get("rate_limit", {})
     rate_limit_config = RateLimitConfig(
-        enabled=rate_limit_dict.get("enabled", True),
+        enabled=_boolean(rate_limit_dict.get("enabled", True), "auth.rate_limit.enabled"),
         max_attempts=rate_limit_dict.get("max_attempts", 10),
         window_seconds=rate_limit_dict.get("window_seconds", 60),
         lockout_seconds=rate_limit_dict.get("lockout_seconds", 300),
@@ -452,7 +457,7 @@ def parse_auth_config(config_dict: dict[str, Any] | None) -> AuthConfig:
     # Parse API key config
     api_key_dict = config_dict.get("api_key", {})
     api_key_config = ApiKeyAuthConfig(
-        enabled=api_key_dict.get("enabled", True),
+        enabled=_boolean(api_key_dict.get("enabled", True), "auth.api_key.enabled"),
         header_name=api_key_dict.get("header_name", "X-API-Key"),
     )
 
@@ -466,7 +471,10 @@ def parse_auth_config(config_dict: dict[str, Any] | None) -> AuthConfig:
     # Top-level strict per-tenant audience map (RFC 8707). Coerce to a plain
     # {str: str} dict; malformed entries are dropped rather than trusted.
     top_tenant_audiences = _parse_tenant_audiences(oidc_dict.get("tenant_audiences", {}))
-    top_strict_tenant_audience = oidc_dict.get("strict_tenant_audience", False)
+    top_strict_tenant_audience = _boolean(
+        oidc_dict.get("strict_tenant_audience", False), "auth.oidc.strict_tenant_audience"
+    )
+    top_require_tenant = _boolean(oidc_dict.get("require_tenant", False), "auth.oidc.require_tenant")
 
     # The tenant binding is per issuer. A list here would either bind nothing
     # (copied to every issuer) or be ignored on the single-issuer form, so it
@@ -478,7 +486,7 @@ def parse_auth_config(config_dict: dict[str, Any] | None) -> AuthConfig:
     # oidc.* values so per-issuer claim mappings fall back to the globals.
     clock_skew_leeway_seconds = _clock_skew_leeway(oidc_dict.get("clock_skew_leeway_seconds", 60), "oidc")
     issuers: list[OIDCIssuerConfig] = []
-    for issuer_dict in oidc_dict.get("issuers", []):
+    for index, issuer_dict in enumerate(oidc_dict.get("issuers", [])):
         if isinstance(issuer_dict, dict):
             issuers.append(
                 OIDCIssuerConfig(
@@ -499,8 +507,14 @@ def parse_auth_config(config_dict: dict[str, Any] | None) -> AuthConfig:
                         if "clock_skew_leeway_seconds" in issuer_dict
                         else clock_skew_leeway_seconds
                     ),
-                    require_tenant=issuer_dict.get("require_tenant", oidc_dict.get("require_tenant", False)),
-                    strict_tenant_audience=issuer_dict.get("strict_tenant_audience", top_strict_tenant_audience),
+                    require_tenant=_boolean(
+                        issuer_dict.get("require_tenant", top_require_tenant),
+                        f"auth.oidc.issuers[{index}].require_tenant",
+                    ),
+                    strict_tenant_audience=_boolean(
+                        issuer_dict.get("strict_tenant_audience", top_strict_tenant_audience),
+                        f"auth.oidc.issuers[{index}].strict_tenant_audience",
+                    ),
                     tenant_audiences=(
                         _parse_tenant_audiences(issuer_dict["tenant_audiences"])
                         if "tenant_audiences" in issuer_dict
@@ -517,7 +531,7 @@ def parse_auth_config(config_dict: dict[str, Any] | None) -> AuthConfig:
             )
 
     oidc_config = OIDCAuthConfig(
-        enabled=oidc_dict.get("enabled", False),
+        enabled=_boolean(oidc_dict.get("enabled", False), "auth.oidc.enabled"),
         issuer=oidc_dict.get("issuer", ""),
         audience=oidc_dict.get("audience", ""),
         jwks_uri=oidc_dict.get("jwks_uri"),
@@ -530,7 +544,7 @@ def parse_auth_config(config_dict: dict[str, Any] | None) -> AuthConfig:
         max_token_lifetime_seconds=max_token_lifetime_seconds,
         clock_skew_leeway_seconds=clock_skew_leeway_seconds,
         resource_uri=oidc_dict.get("resource_uri", ""),
-        require_tenant=oidc_dict.get("require_tenant", False),
+        require_tenant=top_require_tenant,
         strict_tenant_audience=top_strict_tenant_audience,
         tenant_audiences=top_tenant_audiences,
         issuers=issuers,
@@ -539,11 +553,11 @@ def parse_auth_config(config_dict: dict[str, Any] | None) -> AuthConfig:
     # Parse OPA config
     opa_dict = config_dict.get("opa", {})
     opa_config = OPAConfig(
-        enabled=opa_dict.get("enabled", False),
+        enabled=_boolean(opa_dict.get("enabled", False), "auth.opa.enabled"),
         url=opa_dict.get("url", "http://localhost:8181"),
         policy_path=opa_dict.get("policy_path", "v1/data/mcp/authz/allow"),
         timeout=opa_dict.get("timeout", 5.0),
-        require_both=_opa_require_both(opa_dict.get("require_both", False)),
+        require_both=_boolean(opa_dict.get("require_both", False), "auth.opa.require_both"),
     )
 
     # Parse role assignments
@@ -559,8 +573,8 @@ def parse_auth_config(config_dict: dict[str, Any] | None) -> AuthConfig:
             )
 
     return AuthConfig(
-        enabled=config_dict.get("enabled", False),  # OPT-IN: default to disabled
-        allow_anonymous=config_dict.get("allow_anonymous", False),
+        enabled=_boolean(config_dict.get("enabled", False), "auth.enabled"),  # OPT-IN: default to disabled
+        allow_anonymous=_boolean(config_dict.get("allow_anonymous", False), "auth.allow_anonymous"),
         storage=storage_config,
         rate_limit=rate_limit_config,
         api_key=api_key_config,
