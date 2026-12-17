@@ -14,9 +14,10 @@ Prerequisites:
 
 Usage:
     # Start Keycloak first
-    docker run -p 8080:8080 -e KEYCLOAK_ADMIN=admin -e KEYCLOAK_ADMIN_PASSWORD=admin \\
+    docker run -p 8080:8080 \\
+        -e KC_BOOTSTRAP_ADMIN_USERNAME=admin -e KC_BOOTSTRAP_ADMIN_PASSWORD=admin \\
         -v $(pwd)/keycloak/realm-export.json:/opt/keycloak/data/import/realm-export.json \\
-        quay.io/keycloak/keycloak:24.0 start-dev --import-realm
+        quay.io/keycloak/keycloak:26.8.3 start-dev --import-realm
 
     # Then run this script
     python test_oidc_local.py

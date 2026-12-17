@@ -16,7 +16,7 @@ echo ""
 
 # Wait for services to be ready
 echo "Waiting for services..."
-until curl -sf "$KEYCLOAK_URL/health/ready" > /dev/null 2>&1; do
+until curl -sf "$KEYCLOAK_URL/realms/$REALM/.well-known/openid-configuration" > /dev/null 2>&1; do
     echo "  Waiting for Keycloak..."
     sleep 2
 done

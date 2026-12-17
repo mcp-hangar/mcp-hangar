@@ -19,8 +19,8 @@ This starts:
 ### 2. Wait for services to be ready
 
 ```bash
-# Wait for Keycloak
-until curl -sf http://localhost:8080/health/ready; do sleep 2; done
+# Wait for Keycloak to import the realm
+until curl -sf http://localhost:8080/realms/mcp-hangar/.well-known/openid-configuration > /dev/null; do sleep 2; done
 
 # Wait for MCP-Hangar
 until curl -sf http://localhost:9000/health/live; do sleep 2; done
