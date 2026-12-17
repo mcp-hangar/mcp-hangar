@@ -4,7 +4,8 @@ The request-side counterpart to ``ResponseTruncator`` (which caps response size)
 Denies ``tools/call`` requests whose JSON-encoded payload exceeds a byte limit,
 guarding upstream servers from oversized arguments. It opts in to a SEP-2322
 retry's ``inputResponses`` (#2342): that pass's payload holds the arguments and
-the answers, so both count against one limit. Fail-closed (``fail_open`` is
+the answers, so both count against one limit. A ``tasks/update``'s answers take
+the same pass, with empty arguments (#2388). Fail-closed (``fail_open`` is
 False), so a serialization error also denies.
 """
 

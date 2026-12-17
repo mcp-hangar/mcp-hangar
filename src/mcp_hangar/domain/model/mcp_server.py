@@ -2008,10 +2008,41 @@ class McpServer(AggregateRoot):
         if self._l7_policy is not None:
             from mcp_hangar.context import get_routing_headers
 
-            from ..policies.egress_l7 import PolicyMode, ToolAction, evaluate
+            from ..policies.egress_l7 import evaluate
 
             headers = get_routing_headers()
             decision = evaluate(tool_name, arguments, self._l7_policy, headers, input_responses=input_responses)
+            self._apply_l7_decision(decision, tool_name, l7_approval_id, correlation_id, identity_context_dict)
+
+    def enforce_l7_on_task_answers(
+        self, tool_name: str, input_responses: Any, correlation_id: str, identity_context_dict: dict[str, Any] | None
+    ) -> None:
+        """Apply the attached policy's argument rules to a ``tasks/update``'s answers (#2388).
+
+        The answers get what a ``tools/call`` retry's answers get (#2342), with
+        the same records and mode: Enforce raises ``EgressPolicyDeniedError``,
+        Audit records the would-be verdict and returns. Only the argument rules
+        decide (see ``evaluate_answers``). The caller publishes the events.
+        """
+        if self._l7_policy is None:
+            return
+        from ..policies.egress_l7 import evaluate_answers
+
+        decision = evaluate_answers(input_responses, self._l7_policy)
+        self._apply_l7_decision(decision, tool_name, None, correlation_id, identity_context_dict)
+
+    def _apply_l7_decision(
+        self,
+        decision: Any,
+        tool_name: str,
+        l7_approval_id: str | None,
+        correlation_id: str,
+        identity_context_dict: dict[str, Any] | None,
+    ) -> None:
+        """Apply one L7 verdict per the policy's mode: raise to block, return to proceed."""
+        from ..policies.egress_l7 import PolicyMode, ToolAction
+
+        if self._l7_policy is not None:
             would_block = decision.action in (ToolAction.DENY, ToolAction.REQUIRE_APPROVAL)
             if would_block:
                 if self._l7_policy.mode is PolicyMode.AUDIT:
@@ -2114,6 +2145,9 @@ class McpServer(AggregateRoot):
 
     def _observe_l7_verdict(self, decision: Any, verdict: L7VerdictKind) -> None:
         """Hand the verdict this call got to the observer port (#1295), once per call.
+
+        A ``tasks/update``'s answers get one too (#2388): ``rule_kind`` is
+        ``arguments`` for every such verdict, ``allow`` included.
 
         Built from the decision already made; nothing is evaluated again. A
         telemetry failure must not change what the policy decided, so it is

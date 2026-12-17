@@ -35,7 +35,10 @@ Registers the THREE methods SEP-2663 defines: poll a relayed governed task
   registers the task. Per method:
 
   - ``tasks/update`` sends the tool new input, so it is refused as a call is,
-    before the consent gate opens or the upstream is asked anything.
+    before the consent gate opens or the upstream is asked anything. Its
+    answers are then read as a ``tools/call`` retry's ``inputResponses`` are
+    (#2342, #2388): the validators that opt in to them and the L7 argument
+    rules of the task's server refuse it at the same point in Enforce.
   - ``tasks/cancel`` is never refused for this. Stopping work is always allowed.
   - ``tasks/get`` still serves a status, so a caller can see a task it
     cancelled end. A poll that would hand over what the tool produced -- a
@@ -378,6 +381,33 @@ async def bind_task_polling(ctx: Any, call_next: Any) -> Any:
         return await call_next(ctx)
     finally:
         caller_polls_tasks_var.reset(token)
+
+
+def _refuse_unless_answers_allowed(store: GovernedTaskStore, key: tuple[str, str], answers: Any) -> None:
+    """Raise what a ``tasks/update``'s answers are refused with now, as a ``tools/call`` retry's would be (#2388).
+
+    Asks the executor, which runs the validators that opt in to
+    ``inputResponses`` and the L7 argument rules of the task's server. A deny in
+    Enforce refuses with ``-32602`` and ``data.error_type``, as tool access does;
+    Audit records the verdict and returns. Call after the tool-access check,
+    which refuses a task registered without its tool.
+    """
+    # Lazily: the batch package reaches `server.bootstrap`, which imports this module back (#894).
+    from ..server.tools.batch.executor import current_answer_refusal
+
+    recorded = store.task_tool(key)
+    if recorded is None:
+        raise make_mcp_error(
+            INVALID_PARAMS, "Tool not available for this task", {"error_type": "ToolAccessDeniedError"}
+        )
+    refusal = current_answer_refusal(key[0], recorded[1], answers)
+    if refusal is None:
+        return
+    message, error_type = refusal
+    logger.info(
+        "task_update_answers_refused", target_server_id=key[0], task_id=key[1], tool=recorded[1], error_type=error_type
+    )
+    raise make_mcp_error(INVALID_PARAMS, message, {"error_type": error_type})
 
 
 def _derive_input_key(result: dict[str, Any]) -> str:
@@ -738,6 +768,8 @@ def register_task_relay_handlers(  # noqa: C901 -- baseline CC=33; split before 
             # New input for the tool: refused as a new call of it would be (#1473),
             # before the gate opens or the upstream is asked anything.
             await _refuse_unless_tool_allowed(key)
+            # Its answers, read as a tools/call retry's are (#2388), before the same point.
+            await asyncio.to_thread(_refuse_unless_answers_allowed, store, key, params.input_responses)
             principal_id = _current_principal_id()
 
             # Key the decision off the current upstream input_required state.

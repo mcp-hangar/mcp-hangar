@@ -159,7 +159,8 @@ def _handlers(store: GovernedTaskStore, gate: TaskConsentGate, router: _FakeRout
 
 
 def _update_params(task_id: str, payload: dict[str, Any]) -> Any:
-    return SimpleNamespace(task_id=task_id, model_dump=lambda **_: payload)
+    # `input_responses` is required on the served params; the relay reads it before the gate (#2388).
+    return SimpleNamespace(task_id=task_id, input_responses={}, model_dump=lambda **_: payload)
 
 
 @pytest.fixture

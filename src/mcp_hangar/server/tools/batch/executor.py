@@ -37,7 +37,7 @@ from ....domain.events import (
     ToolCallRefused,
     ToolWithdrawnRejected,
 )
-from ....domain.exceptions import CannotStartMcpServerError, UpstreamPeerKeyMismatchError
+from ....domain.exceptions import CannotStartMcpServerError, EgressPolicyDeniedError, UpstreamPeerKeyMismatchError
 from ....domain.model.mcp_server import (
     DEAD_NOT_REVIVED_BY_CALLS,
     START_REFUSED_IN_BACKOFF,
@@ -96,6 +96,7 @@ from ....observability.tracing import (
     settle_failed_call,
 )
 from ....retry import RetryPolicy, RetryResult, configured_retry_policy, retry_sync
+from ....stream_ids import MCP_SERVER
 from ...context import get_context
 from ...state import GROUPS
 from .concurrency import ConcurrencyManager, get_concurrency_manager
@@ -717,6 +718,58 @@ def current_tool_access_refusal(
     if decision.withdrawn:
         return _withdrawn_message(tool), "ToolWithdrawnError"
     return _TOOL_ACCESS_DENIED, "ToolAccessDeniedError"
+
+
+#: What a task update its answers' L7 rules refuse is told: a refused call's first line (#2388).
+_L7_DENY_TEXT = "Refused by MCP Hangar (l7): deny"
+
+
+def current_answer_refusal(target_server_id: str, tool: str, input_responses: Any) -> tuple[str, str] | None:
+    """What a ``tasks/update``'s answers would be refused with now, by the validators or the L7 rules (#2388).
+
+    The answers get what a ``tools/call`` retry's answers get (#2342), in the
+    order a retry meets them: the configured validators that opt in to
+    ``inputResponses``, over the call with no arguments, then the argument
+    rules of the L7 policy on the server the task lives on. Enforce refuses;
+    Audit records the would-be verdict and allows. Mutators do not run: the
+    update is relayed as the caller sent it.
+
+    Args:
+        target_server_id: The server the task lives on. For a group, the member its call selected.
+        tool: The tool the call that created the task named.
+        input_responses: The update's answers.
+
+    Returns:
+        ``(message, error_type)``, or ``None`` when the answers may be relayed.
+    """
+    # Lazily: the package imports this module.
+    from . import configured_executor
+
+    correlation_id = uuid.uuid4().hex[:12]
+    answers_pass = {"name": tool, "arguments": {}, "inputResponses": input_responses}
+    reason = configured_executor().validator_refusal("inputResponses", answers_pass, correlation_id)
+    if reason is not None:
+        return reason, "ValidatorDenied"
+    ctx = get_context()
+    server = ctx.get_mcp_server(target_server_id)
+    if server is None:
+        return None  # nothing to read a policy from; the relay refuses an unknown server itself
+    identity = get_identity_context()
+    try:
+        server.enforce_l7_on_task_answers(
+            tool, input_responses, correlation_id, identity.to_dict() if identity is not None else None
+        )
+    except EgressPolicyDeniedError:
+        return _L7_DENY_TEXT, "EgressPolicyDeniedError"
+    finally:
+        # Nothing else publishes this aggregate's events for an update.
+        events = server.collect_events()
+        if events:
+            try:
+                ctx.event_bus.publish_aggregate_events(MCP_SERVER, server.mcp_server_id, events)
+            except Exception as e:  # noqa: BLE001 -- fault barrier: the verdict stands whether or not its record is written
+                logger.warning("task_answer_events_not_published", error_type=type(e).__name__)
+    return None
 
 
 @dataclass
@@ -1439,20 +1492,29 @@ class BatchExecutor:
         if call.input_responses is not None:
             passes.append(("inputResponses", {**payload, "inputResponses": call.input_responses}))
         for part, body in passes:
-            ctx = ValidationContext(
-                method="tools/call", direction="request", payload=body, correlation_id=call.call_id, part=part
-            )
-            result = self._validator_pipeline.execute(ctx)
-            if not result.allowed:
+            reason = self.validator_refusal(part, body, call.call_id)
+            if reason is not None:
                 return CallResult(
                     index=call.index,
                     call_id=call.call_id,
                     success=False,
-                    error=result.reason or "Denied by validator",
+                    error=reason,
                     error_type="ValidatorDenied",
                     elapsed_ms=0,
                 )
         return None
+
+    def validator_refusal(self, part: Part, payload: dict[str, Any], correlation_id: str) -> str | None:
+        """Why the validators refuse one pass over a ``tools/call`` payload, or None when they allow it.
+
+        A pass over ``inputResponses`` runs only the validators that opted in
+        (#2342); a task update's answers take the same pass (#2388).
+        """
+        ctx = ValidationContext(
+            method="tools/call", direction="request", payload=payload, correlation_id=correlation_id, part=part
+        )
+        result = self._validator_pipeline.execute(ctx)
+        return None if result.allowed else (result.reason or "Denied by validator")
 
     def _mutate(
         self,
