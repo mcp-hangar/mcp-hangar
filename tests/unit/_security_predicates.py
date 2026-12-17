@@ -128,6 +128,7 @@ _TASK_PATHS = (
     FRONT_DOOR_TASKS_CANCEL,
     FRONT_DOOR_TASKS_UPDATE,
 )
+_TASK_UPDATE_PATHS = (TASKS_UPDATE, FRONT_DOOR_TASKS_UPDATE)
 _PROMPT_PATHS = (PROMPTS_LIST, PROMPTS_GET, COMPLETION)
 _RESOURCE_PATHS = (RESOURCES_LIST, RESOURCE_TEMPLATES_LIST, RESOURCES_READ)
 _INVOKE_PATHS = (HANGAR_CALL, FLAT_TOOL_CALL)
@@ -429,10 +430,14 @@ PREDICATES: tuple[Predicate, ...] = (
     # that calls it: those run on an empty pipeline too, so a path that
     # dispatched through an executor built without the configured validators
     # would still pass. The front door's flat call did exactly that.
-    Predicate(PayloadSizeValidator.validate, paths=_each(_EXECUTOR_PATHS)),
+    # A task update's answers take the validators' inputResponses pass (#2388),
+    # and `payload_size` opts in to it.
+    Predicate(PayloadSizeValidator.validate, paths=_each(_EXECUTOR_PATHS + _TASK_UPDATE_PATHS)),
     # The L7 egress policy, enforced by the aggregate. Its Mcp-Param-* header
-    # selectors are decided by `evaluate_headers`.
+    # selectors are decided by `evaluate_headers`. A task update's answers are
+    # read by its argument rules (#2388).
     Predicate(McpServer._enforce_l7_policy, paths=_each(_EXECUTOR_PATHS)),
+    Predicate(McpServer.enforce_l7_on_task_answers, paths=_each(_TASK_UPDATE_PATHS)),
     Predicate(evaluate_headers, paths=_each(_EXECUTOR_PATHS)),
     # `headers.param_validation.required` on `hangar_call` (#1599). The front
     # door decides it inline in its flat call, before the executor.

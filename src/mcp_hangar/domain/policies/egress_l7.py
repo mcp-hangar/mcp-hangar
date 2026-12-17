@@ -523,6 +523,47 @@ def scan_arguments(arguments: Any, rules: ArgumentRules, input_responses: Any = 
     return violations
 
 
+def _argument_violations(arguments: Any, rules: ArgumentRules, input_responses: Any) -> tuple[list[str], bool]:
+    """``scan_arguments``, total: its violations, and whether inspection itself failed."""
+    try:
+        violations = scan_arguments(arguments, rules, input_responses)
+    except Exception as exc:  # noqa: BLE001 -- see below
+        # A tool call that cannot be inspected must end in a verdict the caller
+        # can act on, because an exception here is not fail-closed: it aborts
+        # the call before dispatch in EVERY mode, which silently turns Audit
+        # into a hard block (ADR-013 promises Audit observes and lets the call
+        # through), and in Enforce produces no `EgressPolicyDeniedError`, no
+        # `EgressPolicyViolationObserved` and no audit entry -- the call dies
+        # unattributed. Denying here keeps Enforce blocking with a reason, and
+        # lets Audit record and proceed.
+        logger.exception("argument_inspection_failed error=%s", type(exc).__name__)
+        return ["arguments could not be inspected for policy violations"], True
+    return violations, bool({_UNSERIALIZABLE, _UNSERIALIZABLE_ANSWERS} & set(violations))
+
+
+def evaluate_answers(input_responses: Any, policy: L7Policy) -> Decision:
+    """Evaluate a SEP-2663 ``tasks/update``'s answers against the policy's argument rules (#2388).
+
+    The secret patterns and ``max_payload_bytes`` read them as they read a
+    ``tools/call`` retry's ``inputResponses`` (#2342). An update carries no
+    arguments, so the budget holds the answers and an empty arguments object,
+    as for a retry of a call that had none.
+
+    Only the argument rules decide. The tool-name ladder and the header
+    selectors judged the call that created the task; an update is new input
+    for that call, and whether its tool may still be used is the task's tool
+    access (#1473). A clean update is ``ALLOW``.
+    """
+    violations, inspection_failed = _argument_violations({}, policy.arguments, input_responses)
+    return Decision(
+        action=ToolAction.DENY if violations else ToolAction.ALLOW,
+        reasons=tuple(violations),
+        policy_id=policy.policy_id,
+        rule_kind="arguments",
+        inspection_failed=inspection_failed,
+    )
+
+
 def evaluate(
     tool_name: str,
     arguments: Any,
@@ -572,22 +613,7 @@ def evaluate(
 
     inspection_failed = False
     if action is not ToolAction.DENY:
-        try:
-            violations = scan_arguments(arguments, policy.arguments, input_responses)
-            inspection_failed = bool({_UNSERIALIZABLE, _UNSERIALIZABLE_ANSWERS} & set(violations))
-        except Exception as exc:  # noqa: BLE001 -- see below
-            # This function is total by contract. A tool call that cannot be
-            # inspected must end in a verdict the caller can act on, because
-            # an exception here is not fail-closed: it aborts the call before
-            # dispatch in EVERY mode, which silently turns Audit into a hard
-            # block (ADR-013 promises Audit observes and lets the call
-            # through), and in Enforce produces no `EgressPolicyDeniedError`,
-            # no `EgressPolicyViolationObserved` and no audit entry -- the call
-            # dies unattributed. Denying here keeps Enforce blocking with a
-            # reason, and lets Audit record and proceed.
-            logger.exception("argument_inspection_failed error=%s", type(exc).__name__)
-            violations = ["arguments could not be inspected for policy violations"]
-            inspection_failed = True
+        violations, inspection_failed = _argument_violations(arguments, policy.arguments, input_responses)
         if violations:
             action = ToolAction.DENY
             reasons.extend(violations)

@@ -42,7 +42,10 @@ class ValidationContext:
         part: What this pass judges. ``arguments`` is the call as every
             validator sees it. ``inputResponses`` is a SEP-2322 retry's answers,
             passed only to a validator that opts in (#2342): the payload is then
-            the request as sent upstream, its arguments and its answers.
+            the request as sent upstream, its arguments and its answers. A
+            SEP-2663 ``tasks/update``'s answers take the same pass (#2388), under
+            ``tools/call`` with the task's tool and empty ``arguments``, so a
+            validator judges both answer paths alike and cannot tell them apart.
     """
 
     method: str

@@ -15,7 +15,8 @@ A task id is ``task-`` plus a random hex string: nothing else in an exported
 span can contain it by accident, so finding it there means it leaked.
 
 Run as ``python _task_server.py <log>``. Each request it answers is appended to
-``<log>`` as one JSON line: its method, its param names and the id it read.
+``<log>`` as one JSON line: its method, its param names and the id it read, and
+for ``tasks/update`` the ``inputResponses`` it was sent.
 """
 
 from __future__ import annotations
@@ -73,7 +74,10 @@ def main(log_file: str) -> None:
         params = request.get("params") or {}
         answer, task_id = _answer(method, params, tasks)
         with open(log_file, "a", encoding="utf-8") as log:
-            log.write(json.dumps({"method": method, "params": sorted(params), "task_id": task_id}) + "\n")
+            entry = {"method": method, "params": sorted(params), "task_id": task_id}
+            if method == "tasks/update":  # what it was sent, so a relay that changed the answers is seen (#2388)
+                entry["input_responses"] = params.get("inputResponses")
+            log.write(json.dumps(entry) + "\n")
         sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": request["id"], **answer}) + "\n")
         sys.stdout.flush()
 
