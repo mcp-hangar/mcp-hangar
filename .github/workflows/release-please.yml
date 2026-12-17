@@ -109,7 +109,7 @@ jobs:
           echo "::warning::RELEASE_BOT_APP_ID is configured but the app token step produced nothing;"\
                "falling back to GITHUB_TOKEN. Check the app installation and its permissions."
 
-      - uses: googleapis/release-please-action@21a2b05a5faf3c5fea4996318c611f7d506ce848 # v5
+      - uses: googleapis/release-please-action@668c1de704f17c706ec89857d41bc761a4835d9a # v5
         id: release-please
         if: ${{ steps.guard.outputs.skip != 'true' }}
         with:
