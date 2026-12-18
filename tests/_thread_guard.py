@@ -49,8 +49,14 @@ def fail_on_threads_started_since(before: set[threading.Thread], *, suite: str, 
     for thread in threading.enumerate():
         if thread in before or thread.name.startswith(allowed):
             continue
-        thread.join(max(0.0, deadline - time.monotonic()))
-        if thread.is_alive():
+        # `enumerate()` lists a thread whose `start()` has not bootstrapped it yet,
+        # and `join()` raises on one (#2418, #2421): wait until it has started or is gone.
+        while not thread._started.is_set() and thread in threading.enumerate() and time.monotonic() < deadline:
+            time.sleep(0.001)
+        if thread._started.is_set():
+            thread.join(max(0.0, deadline - time.monotonic()))
+        # `is_alive()` is False for a thread still starting, so count that one explicitly.
+        if thread.is_alive() or (not thread._started.is_set() and thread in threading.enumerate()):
             leaked.append(thread)
     if leaked:
         names = "\n".join(f"  {_describe(thread)}" for thread in leaked)
