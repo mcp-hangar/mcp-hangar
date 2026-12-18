@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.42.1](https://github.com/mcp-hangar/mcp-hangar/compare/v2.42.0...v2.42.1) (2026-12-18)
+
+### Fixed
+
+- **core:** a `tasks/update`'s `input_responses` (SEP-2663) now pass the same answer inspection as a `tools/call` retry's `inputResponses` (#2342), so the two answer paths agree. The L7 egress policy of the task's server reads the answers with its argument rules: secret patterns and `arguments.maxPayloadBytes`, the latter counting the answers as it would for a retry of a call with no arguments, since an update carries none. The validators that opt in with `inspects_input_responses`, `payload_size` among them, get the same `inputResponses` pass. In Enforce a deny refuses the update with `-32602` and `data.error_type` (`EgressPolicyDeniedError` or `ValidatorDenied`) before the upstream is asked anything and before the consent gate opens; in Audit the would-be verdict is recorded and the update is relayed. An update that is allowed reaches the upstream exactly as sent: mutators do not run on it. The policy's tool-name rules and header selectors do not decide an update; whether the task's tool may still be used stays with its tool access (#1473). Nothing changes for a server without an L7 policy and a gateway without validators. ([#2388](https://github.com/mcp-hangar/mcp-hangar/pull/2388))
+
 ## [2.42.0](https://github.com/mcp-hangar/mcp-hangar/compare/v2.41.0...v2.42.0) (2026-12-12)
 
 ### Changed
