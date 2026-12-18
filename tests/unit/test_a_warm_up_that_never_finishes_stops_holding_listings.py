@@ -91,9 +91,16 @@ def hung() -> Iterator[threading.Event]:
     yield release
     release.set()
     started = [t for t in threading.enumerate() if t not in before and t.name in _WARM_UP_THREADS]
+    deadline = time.monotonic() + 5
     for thread in started:
-        thread.join(timeout=5)
-    assert not [t for t in started if t.is_alive()], "a warm-up thread outlived its test"
+        # `enumerate()` lists a thread whose `start()` has not bootstrapped it yet,
+        # and `join()` raises on one (#2418): wait until it has started or is gone.
+        while not thread._started.is_set() and thread in threading.enumerate() and time.monotonic() < deadline:
+            time.sleep(0.001)
+        if thread._started.is_set():
+            thread.join(timeout=max(0.0, deadline - time.monotonic()))
+    still_starting = [t for t in started if not t._started.is_set() and t in threading.enumerate()]
+    assert not [t for t in started if t.is_alive()] + still_starting, "a warm-up thread outlived its test"
 
 
 def _runtime(registry: ToolProjectionRegistry, server_ids: list[str], hold: threading.Event | None = None) -> Any:
