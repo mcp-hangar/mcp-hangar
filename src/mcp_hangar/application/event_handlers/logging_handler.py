@@ -4,6 +4,9 @@ import logging
 from typing import Any
 
 from mcp_hangar.domain.events import (
+    BatchCallCompleted,
+    BatchInvocationCompleted,
+    BatchInvocationRequested,
     DomainEvent,
     HealthCheckFailed,
     McpServerDegraded,
@@ -18,10 +21,21 @@ logger = get_logger(__name__)
 _stdlib_logger = logging.getLogger(__name__)
 
 #: Checked in order with ``isinstance``, so the legacy ``Provider*`` aliases keep
-#: their parent's level. Anything unlisted logs at INFO.
+#: their parent's level. Anything unlisted logs at INFO. The batch events are
+#: DEBUG because every front-door call runs as a batch of one, and its
+#: ``front_door_tool_call`` line already records the call (#2395).
 EVENT_LOG_LEVELS: tuple[tuple[tuple[type[DomainEvent], ...], int], ...] = (
     ((McpServerDegraded, ToolInvocationFailed, HealthCheckFailed), logging.WARNING),
-    ((ToolInvocationRequested, ToolInvocationCompleted), logging.DEBUG),
+    (
+        (
+            ToolInvocationRequested,
+            ToolInvocationCompleted,
+            BatchInvocationRequested,
+            BatchCallCompleted,
+            BatchInvocationCompleted,
+        ),
+        logging.DEBUG,
+    ),
 )
 
 #: Summary key -> the event attributes it is read from, first non-empty wins.

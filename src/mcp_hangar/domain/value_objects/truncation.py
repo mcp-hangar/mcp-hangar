@@ -135,7 +135,7 @@ def continuation_log_ref(continuation_id: str) -> str:
 
     A generated id is ``cont_{batch_id}_{call_index}_{uuid8}``. This returns
     ``cont_{batch_id}_{call_index}``, which is what correlation needs: the batch
-    id is logged by ``batch_completed`` already. The suffix is dropped rather
+    id is logged by ``batch_completed`` (at DEBUG) already. The suffix is dropped rather
     than hashed. With the batch id and call index known, a hash of 32 random
     bits can be reversed by trying them all.
 
