@@ -40,4 +40,3 @@ client:
   - auth/token-endpoint-auth-none # #2012 -- Hangar authenticates to upstreams with static credentials, not as an OAuth client
   - auth/token-endpoint-auth-post # #2012 -- Hangar authenticates to upstreams with static credentials, not as an OAuth client
   - auth/wif-jwt-bearer # #2012 -- Hangar authenticates to upstreams with static credentials, not as an OAuth client
-  - sep-2322-client-request-state # #2010
