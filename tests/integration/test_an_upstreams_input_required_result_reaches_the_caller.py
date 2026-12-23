@@ -49,6 +49,8 @@ class _AskingUpstream(Upstream):
     """A stateless upstream whose tools ask for input once, then complete with what they were told."""
 
     received: ClassVar[list[dict[str, Any]]] = []
+    #: The JSON-RPC id of each call in ``received``, in the same order.
+    ids: ClassVar[list[Any]] = []
 
     def do_POST(self) -> None:  # noqa: N802 -- http.server's handler name
         raw = self.rfile.read(int(self.headers.get("Content-Length", 0)))
@@ -66,6 +68,7 @@ class _AskingUpstream(Upstream):
             return
         params = request.get("params") or {}
         self.received.append(params)
+        self.ids.append(request.get("id"))
         self.called.append(params.get("name"))
         if params.get("requestState") is None:
             self._answer(
@@ -83,7 +86,7 @@ class _AskingUpstream(Upstream):
 
 
 def _door() -> Any:
-    return front_door((TOOL, OTHER), upstream_class=type("_Asking", (_AskingUpstream,), {"received": []}))
+    return front_door((TOOL, OTHER), upstream_class=type("_Asking", (_AskingUpstream,), {"received": [], "ids": []}))
 
 
 def _retry(door: Any, tenant: str, state: Any, *, tool: str = TOOL, arguments: dict[str, Any] | None = None) -> Any:
@@ -124,6 +127,42 @@ def test_the_retry_reaches_the_upstream_with_its_state_and_the_callers_answers_u
         assert retried["requestState"] == STATE
         assert retried["inputResponses"] == {"q": ANSWER}
         assert json.loads(payload["result"]["content"][0]["text"]) == {"answers": {"q": ANSWER}, "state": STATE}
+
+
+def test_each_round_reaches_the_upstream_with_a_fresh_jsonrpc_id() -> None:
+    # SEP-2322: the retry is a new request, so the gateway must not reuse the
+    # id of the round that asked (conformance sep-2322-client-jsonrpc-id-different).
+    with _door() as door:
+        _retry(door, TENANT_A, _input_required(door)["requestState"])
+
+        assert len(door.upstream.ids) == 2
+        assert door.upstream.ids[0] != door.upstream.ids[1]
+
+
+def test_a_call_between_the_rounds_carries_neither_answers_nor_state() -> None:
+    # sep-2322-client-parallel-isolation: what one call's round holds never
+    # rides along on another call to the same upstream.
+    with _door() as door:
+        sealed = _input_required(door)["requestState"]
+        jsonrpc(door.call(TENANT_A, OTHER))
+        _retry(door, TENANT_A, sealed)
+
+        between = door.upstream.received[1]
+        assert between["name"] == OTHER
+        assert "requestState" not in between
+        assert "inputResponses" not in between
+        assert door.upstream.received[2]["requestState"] == STATE
+
+
+def test_a_result_without_a_result_type_is_the_final_answer() -> None:
+    # The upstream's last answer names no resultType, which means complete
+    # (sep-2322-default-result-type-complete): the gateway sends no further round.
+    with _door() as door:
+        payload = jsonrpc(_retry(door, TENANT_A, _input_required(door)["requestState"]))
+
+        assert payload["result"].get("resultType", "complete") == "complete"
+        assert "inputRequests" not in payload["result"]
+        assert len(door.upstream.received) == 2
 
 
 def test_the_callers_input_capabilities_reach_the_upstream() -> None:
