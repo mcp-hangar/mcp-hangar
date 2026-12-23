@@ -20,7 +20,6 @@ from typing import TYPE_CHECKING, Any, ParamSpec, TypeVar, cast
 import yaml
 
 from ..application.ports.config_loader import IConfigLoader, PreparedServers
-from ..application.read_models.tool_projection import UNREADABLE_PIN_SHA256
 from ..domain.contracts.persistence import StoredGroups, peer_key_name_conflicts
 from ..domain.exceptions import ConfigurationError, ConfigurationUnavailableError
 from ..domain.model import LoadBalancerStrategy, McpServer, McpServerGroup, McpServerMode
@@ -32,7 +31,12 @@ from ..domain.value_objects.capabilities import McpServerCapabilities
 from ..domain.value_objects.config import MaxConsecutiveFailures
 from ..domain.value_objects.mcp_server import RESERVED_MCP_SERVER_IDS, reserved_mcp_server_id_message
 from ..domain.value_objects.peer_identity import PeerIdentity, max_connection_age
-from ..domain.value_objects.tool_digest import DigestEnforcement, DigestParts, ToolDigest
+from ..domain.value_objects.tool_digest import (
+    UNREADABLE_PIN_SHA256,
+    DigestEnforcement,
+    DigestParts,
+    ToolDigest,
+)
 from ..grpc_fork import operator_environ
 from ..logging_config import get_logger
 from ..metrics import remove_group_series
@@ -124,7 +128,7 @@ class _StagedConfig:
                 does. See `ToolAccessResolver.adopt_config_policies` for what
                 happens to a policy a runtime caller set.
         """
-        from ..application.read_models.tool_projection import get_tool_projection_registry
+        from ..application.read_models.tool_projection import get_tool_projection_registry, projection_changed
         from ..domain.policies.header_exposure import adopt_header_exposure_policies
         from ..domain.services import get_tool_access_resolver
         from ..infrastructure.persistence.recovery_service import carry_stored_l7_policy
@@ -217,6 +221,7 @@ class _StagedConfig:
                     del GROUPS[group_id]
                 _DECLARED_GROUPS.clear()
             _DECLARED_GROUPS.update(declared_groups)
+        projection_changed()
 
         for group_id in departed:
             # A reload removes a group without `GroupDeleted`, the event the

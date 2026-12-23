@@ -22,7 +22,15 @@ from typing import TYPE_CHECKING, Any, Literal
 from ..._sdk_compat import Tool as MCPTool
 from ...domain.contracts.withdrawals import IWithdrawalOverlay
 from ...domain.services.digest_computation import compute_three_digests, compute_tool_digest
-from ...domain.value_objects.tool_digest import DigestEnforcement, PinForm, ToolDigest
+from ...domain.value_objects.tool_digest import (
+    UNREADABLE_PIN_SHA256,
+    DigestEnforcement,
+    DigestPolicy,
+    DigestUnknownPolicy,
+    PinForm,
+    ToolDigest,
+)
+from ..services.pin_ledger import ApprovedDefinition, approved_definition
 
 if TYPE_CHECKING:
     from ...domain.model.tool_catalog import ToolSchema
@@ -49,7 +57,18 @@ def remove_change_listener(listener: Callable[[], None]) -> None:
         _change_listeners.remove(listener)
 
 
-def _projection_changed() -> None:
+#: The event store the pin ledger is in, which says what a pin approved. Wired by
+#: bootstrap, module-level as the listeners are.
+_ledger_store: Callable[[], Any] | None = None
+
+
+def set_pin_sources(ledger_store: Callable[[], Any]) -> None:
+    """Say where the text a pin approved is read from."""
+    global _ledger_store
+    _ledger_store = ledger_store
+
+
+def projection_changed() -> None:
     """Tell every listener; one that raises is logged and does not stop the rest."""
     for listener in tuple(_change_listeners):
         try:
@@ -74,13 +93,6 @@ WITHHELD_WITHDRAWN = "withdrawn"
 
 #: Why a listing withholds a tool whose upstream definition cannot be served (#2398, #2399).
 WITHHELD_INVALID_DEFINITION = "invalid_definition"
-
-#: The digest registered for a pin the configuration loader could not read
-#: (#2036). No definition hashes to it, so the tool reads as drifted from its pin
-#: -- withheld under `block`, reported under `audit` -- and, under
-#: `new_tools: withhold`, it does not admit the tool either: a typo must not let
-#: through what the operator meant to pin.
-UNREADABLE_PIN_SHA256 = "0" * 64
 
 #: The fields of an upstream tool definition a legacy ``block`` pin vouches for:
 #: exactly the ones `compute_tool_digest` hashes (SEP-1766). An allow-list, so a field the
@@ -263,6 +275,8 @@ class ToolProjectionRegistry(IWithdrawalOverlay):
         # server defaults to the strictest (block). Scoped per server so one
         # server's `audit` cannot downgrade another server's pins (#278).
         self._digest_enforcement: dict[str, DigestEnforcement] = {}
+        # What each pin approved, once the ledger proved both halves. Never stale: a digest says it.
+        self._approved: dict[tuple[str, ToolDigest], ApprovedDefinition] = {}
         # Servers whose tools that appear after their pins were taken are withheld
         # (`tool_projection.new_tools: withhold`, #1801). Absent: served unpinned.
         self._withhold_new_tools: set[str] = set()
@@ -351,7 +365,7 @@ class ToolProjectionRegistry(IWithdrawalOverlay):
                     fault,
                     extra={"mcp_server_id": server, "tool": shown_name(tool), "error_type": fault},
                 )
-        _projection_changed()
+        projection_changed()
 
     def invalid_definition(self, mcp_server: str, tool: str) -> str | None:
         """The error type that kept *tool* of *mcp_server* out of the projection, or None (#2398, #2399)."""
@@ -387,7 +401,7 @@ class ToolProjectionRegistry(IWithdrawalOverlay):
         logger.debug(
             "tool_projection_server_forgotten", extra={"mcp_server": mcp_server, "tool_count": len(stale_keys)}
         )
-        _projection_changed()
+        projection_changed()
         return True
 
     def restore_server(self, mcp_server: str) -> bool:
@@ -406,7 +420,7 @@ class ToolProjectionRegistry(IWithdrawalOverlay):
                 return False
             self._projections.update(removed)
         logger.debug("tool_projection_server_restored", extra={"mcp_server": mcp_server, "tool_count": len(removed)})
-        _projection_changed()
+        projection_changed()
         return True
 
     # ------------------------------------------------------------------
@@ -458,7 +472,7 @@ class ToolProjectionRegistry(IWithdrawalOverlay):
         with self._lock:
             self._config_withdrawals.clear()
         logger.debug("config_withdrawals_cleared")
-        _projection_changed()
+        projection_changed()
 
     def _is_unadmitted(self, mcp_server: str, tool: str, tenant_id: str | None) -> bool:
         """A tool that appeared after the server's pins were taken, on a server that withholds those (#1801).
@@ -539,6 +553,25 @@ class ToolProjectionRegistry(IWithdrawalOverlay):
             self._digest_enforcement[mcp_server] = mode
         logger.debug("digest_enforcement_set", extra={"mcp_server": mcp_server, "mode": mode.value})
 
+    def pin_policy(self, scope: str, pin: ToolDigest) -> DigestPolicy:
+        """What *scope* does with a tool that differs from *pin*."""
+        return DigestPolicy(
+            enforcement=self.digest_enforcement(scope), unknown=DigestUnknownPolicy.BLOCK, allowlist=frozenset({pin})
+        )
+
+    def approved(self, scope: str, pin: ToolDigest) -> ApprovedDefinition:
+        """What *pin* of *scope* approved, from the ledger. Empty when it cannot be read: the class is then stricter."""
+        held = self._approved.get((scope, pin))
+        if held is None:
+            try:
+                held = approved_definition(_ledger_store and _ledger_store(), scope, pin.tool_name, pin)
+            except Exception:  # noqa: BLE001 -- fault-barrier: an unreadable ledger must not fail a call or a listing
+                logger.warning("approved_definition_not_read", exc_info=True)
+                return ApprovedDefinition()
+            if held.description is not None and held.annotations is not None:
+                self._approved[(scope, pin)] = held
+        return held
+
     def resolve_pin(self, mcp_server: str, tool: str, tenant_id: str | None) -> ToolDigest | None:
         """Return the pinned digest for *(mcp_server, tool)* and *tenant_id*.
 
@@ -579,13 +612,13 @@ class ToolProjectionRegistry(IWithdrawalOverlay):
                 self._withhold_new_tools.add(mcp_server)
             else:
                 self._withhold_new_tools.discard(mcp_server)
-        _projection_changed()
+        projection_changed()
 
     def set_flat(self, scope: str, names: frozenset[str]) -> None:
         """Declare the tools *scope* projects under their own names on a front door (#1372)."""
         with self._lock:
             self._flat[scope] = frozenset(names)
-        _projection_changed()
+        projection_changed()
 
     def flat_names(self, scope: str) -> frozenset[str] | None:
         """The tools *scope* declared in ``tool_projection.flat``, or None when it declared none."""
@@ -616,7 +649,7 @@ class ToolProjectionRegistry(IWithdrawalOverlay):
             self._withhold_new_tools.clear()
             self._flat.clear()
         logger.debug("config_pins_cleared")
-        _projection_changed()
+        projection_changed()
 
     def adopt_config_overlays(self, staged: ToolProjectionRegistry, *, replace: bool) -> None:
         """Take the withdrawals, pins and enforcement modes a configuration registered on *staged*.
@@ -631,6 +664,10 @@ class ToolProjectionRegistry(IWithdrawalOverlay):
         file restores the tool and the strict default (#233). Without it they
         are added to what is there, which is what a first load does. Runtime
         withdrawals are never touched either way (#235).
+
+        The caller calls `projection_changed` once the servers are swapped too: a
+        pin is judged against the upstream its server has, and the new file's pins
+        beside the old file's servers would report a change nobody made.
         """
         with staged._lock:
             withdrawals = {
@@ -664,7 +701,6 @@ class ToolProjectionRegistry(IWithdrawalOverlay):
                 self._digest_enforcement.update(enforcement)
                 self._withhold_new_tools |= withhold
                 self._flat.update(flat)
-        _projection_changed()
 
     # ------------------------------------------------------------------
     # Runtime-withdrawal overlay (survives config reloads)
@@ -701,7 +737,7 @@ class ToolProjectionRegistry(IWithdrawalOverlay):
             "runtime_withdrawal_set",
             extra={"mcp_server": mcp_server, "tool": tool, "tenant_id": tenant_id},
         )
-        _projection_changed()
+        projection_changed()
 
     def restore(
         self,
@@ -742,7 +778,7 @@ class ToolProjectionRegistry(IWithdrawalOverlay):
             "runtime_withdrawal_restored",
             extra={"mcp_server": mcp_server, "tool": tool, "tenant_id": tenant_id},
         )
-        _projection_changed()
+        projection_changed()
 
     def is_withdrawn_for_all_tenants(self, mcp_server: str, name: str, *, kind: str = "tool") -> bool:
         """Is there a runtime withdrawal of *name* that covers every tenant?
@@ -1118,6 +1154,7 @@ class ToolProjectionRegistry(IWithdrawalOverlay):
             self._config_pins.clear()
             self._config_pins_all_tenants.clear()
             self._digest_enforcement.clear()
+            self._approved.clear()
             self._built = False
             self._projected.clear()
             logger.debug("tool_projection_registry_invalidated")

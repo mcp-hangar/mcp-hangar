@@ -167,6 +167,9 @@ class Gate:
     #: The pinned digest a pin gate checked. Omitted for every gate without a
     #: revision source (ADR-029 s6); never fabricated.
     REVISION = "hangar.gate.revision"
+    #: How the tool changed from its pin, on `batch.call.<tool>`: the class of ADR-033
+    #: §3 and never its reason, which is text the upstream wrote.
+    PIN_CHANGE_CLASS = "hangar.pin.change_class"
 
     #: The gate let the call through.
     ALLOW = "allow"

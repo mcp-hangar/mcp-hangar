@@ -21,6 +21,13 @@ import jcs
 
 _HEX64_PATTERN = re.compile(r"^[0-9a-f]{64}$")
 
+#: The digest registered for a pin the configuration loader could not read
+#: (#2036). No definition hashes to it, so the tool reads as drifted from its pin
+#: -- withheld under `block`, reported under `audit` -- and, under
+#: `new_tools: withhold`, it does not admit the tool either: a typo must not let
+#: through what the operator meant to pin.
+UNREADABLE_PIN_SHA256 = "0" * 64
+
 _DEPRECATED_POLICY_ALIASES: dict[str, str] = {
     "allow_degraded": "allow_unverified",
 }

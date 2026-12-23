@@ -5,12 +5,14 @@ the stderr of a process the client spawned, and a record in the event store.
 `why` reads that store, read-only, so it works while the gateway has it open.
 """
 
+import json
 from pathlib import Path
 from typing import Annotated
 
 import typer
 import yaml
 from rich.console import Console
+from rich.markup import escape
 from rich.table import Table
 
 from ..config_path import resolve_config_path
@@ -74,7 +76,9 @@ def _when(refusal: Refusal) -> str:
 def _show_one(refusal: Refusal) -> None:
     console.print(f"[bold]{refusal.event_type}[/bold]  {_when(refusal)} UTC")
     for key, value in refusal.fields.items():
-        console.print(f"  {key}: {value}")
+        # Some of it is text the upstream wrote: as JSON, a control character is only its escape.
+        shown = json.dumps(value) if isinstance(value, dict) else str(value)
+        console.print(f"  {key}: {escape(shown)}", soft_wrap=True)
 
 
 def _show_table(refusals: list[Refusal], config: dict | None = None) -> None:
