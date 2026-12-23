@@ -37,8 +37,8 @@ logger = get_logger(__name__)
 def _aggregate_tool_calls(result: dict[str, Any]) -> None:
     """Per-tool and per-server call and error counts, and per-server mean latency.
 
-    `mcp_hangar_tool_calls` counts every call with a `status` of success or
-    error. Its error samples are the errors; `mcp_hangar_tool_call_errors` breaks
+    `mcp_hangar_tool_calls` counts every call with a `status` of success, error
+    or input_required (#2431). Its error samples are the errors; `mcp_hangar_tool_call_errors` breaks
     the same failures down by type and is not added again.
     """
     for sample in m.TOOL_CALLS_TOTAL.collect():

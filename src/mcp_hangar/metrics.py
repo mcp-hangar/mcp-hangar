@@ -731,7 +731,7 @@ PROVIDER_COLD_START_IN_PROGRESS = Gauge(
 TOOL_CALLS_TOTAL = Counter(
     name="mcp_hangar_tool_calls",
     description="Total number of tool calls",
-    labels=["mcp_server", "tool", "status"],  # status: success, error
+    labels=["mcp_server", "tool", "status"],  # status: success, error, input_required
 )
 
 TOOL_CALL_DURATION_SECONDS = Histogram(
@@ -1744,15 +1744,25 @@ def render_metrics(accept_header: str | None = None) -> tuple[bytes, str]:
     return get_metrics().encode("utf-8"), PROMETHEUS_CONTENT_TYPE
 
 
-def observe_tool_call(mcp_server: str, tool: str, duration: float, success: bool, error_type: str | None = None):
+def observe_tool_call(
+    mcp_server: str,
+    tool: str,
+    duration: float,
+    success: bool,
+    error_type: str | None = None,
+    answered: str = "success",
+):
     """Record a tool call observation.
 
-    The duration histogram observes only successful calls: failures carry no
+    *answered* is the ``status`` of a call that did not fail: ``success``, or
+    ``input_required`` for one the upstream answered with a question (#2431).
+
+    The duration histogram observes only answered calls: failures carry no
     meaningful duration (the failure path has none to report), and recording a
     0-second observation for every failure poisons the latency percentiles.
     Failures are counted separately via TOOL_CALL_ERRORS_TOTAL.
     """
-    status = "success" if success else "error"
+    status = answered if success else "error"
     exemplar = _current_span_exemplar()
     TOOL_CALLS_TOTAL.inc(mcp_server=mcp_server, tool=tool, status=status, exemplar=exemplar)
     if success:

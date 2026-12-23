@@ -104,7 +104,7 @@ class OTLPAuditEventHandler:
                 mcp_server_id=target,
                 route_backend=backend,
                 tool_name=event.tool_name,
-                status="success",
+                status=event.outcome,
                 duration_ms=event.duration_ms,
                 cost_cents=cost_record.cost_cents if cost_record.cost_cents else None,
                 cost_model=str(cost_record.cost_model) if cost_record.cost_cents else None,
