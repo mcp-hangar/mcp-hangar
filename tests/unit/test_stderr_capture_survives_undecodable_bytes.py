@@ -91,6 +91,7 @@ def test_a_reader_that_stops_says_so(caplog):
     with patch("mcp_hangar.domain.model.mcp_server.logger") as log:
         server._start_stderr_reader(_Client())
         deadline = time.time() + 3
-        while not log.warning.called and time.time() < deadline:
+        # Not `called`: a Mock sets it before `call_args`, and the reader thread can be stopped in between.
+        while log.warning.call_args is None and time.time() < deadline:
             time.sleep(0.02)
     assert log.warning.call_args.args[0] == "stderr_reader_stopped"
