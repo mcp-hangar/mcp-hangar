@@ -539,8 +539,9 @@ class _Governance:
     #: The tool's projection as the call resolves it (`_resolve_projection`). None: not in the catalogue.
     projection: Any
     #: ``(id, pin, mode)`` for each pin the call must match: the pins of the
-    #: groups of a member named directly first, the call's own last. Each
-    #: carries the id that declared it and that id's digest-enforcement mode.
+    #: groups of a member named directly, or of the member a group selected,
+    #: first, and the pin of the id the call named last. Each carries the id
+    #: that declared it and that id's digest-enforcement mode.
     pins: tuple[tuple[str, Any, DigestEnforcement], ...]
     #: The L7 egress policy of the server the call is ROUTED to, which the
     #: approval gate routes the call on (`BatchExecutor._l7_approval_rule`).
@@ -609,23 +610,15 @@ def _decide_governance(
     owning_groups = () if is_group else _groups_owning(mcp_server)
     target = _target(mcp_server, is_group, target_server_id, owning_groups)
     projection = _resolve_projection(proj_registry, mcp_server, tool, tenant_id, target_server_id)
-    own = proj_registry.resolve_pin(mcp_server, tool, tenant_id)
-    if own is None and target_server_id and target_server_id != mcp_server:
-        # A pin declared on the member a group selected. Same two-name problem
-        # as the projection (#1040): without this, a pinned tool served through
-        # a group was never validated against its pin, in either topology and
-        # with no listing filter behind it.
-        own = proj_registry.resolve_pin(target_server_id, tool, tenant_id)
-    # A group member named directly: the pins its groups declare apply as
-    # well. Before this, a pin on the group did not hold against a call naming
-    # its member.
+    # Every scope the call goes through that pins the tool, each in its own mode
+    # (#2460): the groups of a member named directly, or the member a group
+    # selected, and last the id the call named.
+    selected = (target_server_id,) if target_server_id and target_server_id != mcp_server else ()
     pins = [
-        (group_id, pin)
-        for group_id in owning_groups
-        if (pin := proj_registry.resolve_pin(group_id, tool, tenant_id)) is not None
+        (scope, pin)
+        for scope in (*owning_groups, *selected, mcp_server)
+        if (pin := proj_registry.resolve_pin(scope, tool, tenant_id)) is not None
     ]
-    if own is not None:
-        pins.append((mcp_server, own))
     return _Governance(
         tenant_id=tenant_id,
         target=target,
@@ -928,9 +921,9 @@ class _CallPipeline:
     def pins(self) -> tuple[tuple[str, Any, DigestEnforcement], ...]:
         """Every pin this call must match: ``(id that declared it, pin, that id's enforcement mode)``.
 
-        The groups' pins come first and the call's own pin last. When every pin
-        matches, the digest bound to the request is then the call's own, as it
-        was before group pins were added.
+        The pin of the id the call named comes last. When every pin lets the
+        call through, the digest bound to the request is then that one, or the
+        selected member's when the group a call names declares none.
         """
         return self.governance.pins
 
@@ -2365,9 +2358,10 @@ class BatchExecutor:
         """Validate *projection* against every pin in ``p.pins()``. The first refusal wins.
 
         Usually that is a single pin, the call's own. A call naming a group
-        member also carries each pin its groups declare for the tool. Each pin
-        is enforced in the mode set on the id that declared it, as a call
-        naming that group would enforce it, read with the pin (#1431).
+        member also carries each pin its groups declare for the tool, and a
+        call naming a group the pin of the member it selected (#2460). Each pin
+        is enforced in the mode set on the id that declared it, read with the
+        pin (#1431).
         """
         for _scope, pin, enforcement in p.pins():
             refusal = self._enforce_digest_pin(p, projection, pin, enforcement)
@@ -2467,7 +2461,7 @@ class BatchExecutor:
         catalogue.
 
         The pins are the governance decision's (`_decide_governance`): the one
-        on the id the call named, else on the member a group selected, and
+        on the id the call named, the one on the member a group selected, and
         those of the groups of a member named directly.
         """
         if not p.pins():
