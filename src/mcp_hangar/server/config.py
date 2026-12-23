@@ -1397,6 +1397,29 @@ def _register_access_policies(
         logger.debug("access_policy_set", where=where, kind=kind)
 
 
+def withdrawal_names(where: str, kind: str, names: Any) -> list[str]:
+    """The names one ``withdrawn*`` list holds, refused when it is not a list of names (#2434).
+
+    An empty key (YAML null) withdraws nothing, as an empty ``pins:`` pins
+    nothing. *where* is the key's path in the file, for the message.
+
+    Raises:
+        ConfigurationError: *names* is not a list, or an element is not a name.
+    """
+    if names is None:
+        return []
+    if not isinstance(names, list):
+        raise ConfigurationError(
+            f"Invalid {where}: expected a list of {kind} names, got {type(names).__name__} {names!r}"
+        )
+    for index, name in enumerate(names):
+        if not (isinstance(name, str) and name):
+            raise ConfigurationError(
+                f"Invalid {where}[{index}]: expected a {kind} name, got {type(name).__name__} {name!r}"
+            )
+    return list(names)
+
+
 def _register_config_withdrawals(
     tp_registry: Any,
     mcp_server_id: str,
@@ -1412,25 +1435,11 @@ def _register_config_withdrawals(
 
     Raises:
         ConfigurationError: A list is not a list of names (#2434). It used to be
-            skipped without a log line, and what it named was still served. An
-            empty key (YAML null) withdraws nothing, as an empty ``pins:`` pins
-            nothing.
+            skipped without a log line, and what it named was still served.
     """
     scope = "tool_projection" if tenant_id is None else f"tool_projection.tenant_overrides.{tenant_id}"
     for key, kind in _WITHDRAWAL_KEYS.items():
-        names = block.get(key)
-        if names is None:
-            continue
-        where = f"mcp_servers.{mcp_server_id}.{scope}.{key}"
-        if not isinstance(names, list):
-            raise ConfigurationError(
-                f"Invalid {where}: expected a list of {kind} names, got {type(names).__name__} {names!r}"
-            )
-        for index, name in enumerate(names):
-            if not (isinstance(name, str) and name):
-                raise ConfigurationError(
-                    f"Invalid {where}[{index}]: expected a {kind} name, got {type(name).__name__} {name!r}"
-                )
+        for name in withdrawal_names(f"mcp_servers.{mcp_server_id}.{scope}.{key}", kind, block.get(key)):
             tp_registry.set_config_withdrawal(mcp_server_id, name, tenant_id=tenant_id, kind=kind)
             logger.debug(
                 "config_withdrawal_registered",

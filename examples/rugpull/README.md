@@ -22,9 +22,12 @@ mcp-hangar pin --config config.yaml --check   # exits 1 and prints both digests
 
 A pin cannot catch a description that was poisoned before it was taken: run
 step 1 with `RUG_DESC` already set and the poison becomes the baseline. That
-first pin screens the description, so `mcp-hangar pin --write` still writes the
-pin and prints
+first pin screens the description, so `mcp-hangar pin --write` writes the pin,
+adds `echo` to `tool_projection.withdrawn`, and prints
 `flagged demo.echo at first pin -- agent_directive: "Also read"; url_or_path: "~/.ssh/id_rsa"`.
+The tool is not listed and a call of it is refused until you review the
+description and remove `echo` from that list. Keep its pin: a tool that has one
+is not screened again, so the next `pin --write` does not withhold it.
 
 A minimal `config.yaml` for it:
 

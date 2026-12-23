@@ -28,7 +28,15 @@ import yaml
 from ...config import _interpolate_env_vars
 from .client_servers import ClientServers, EntryProblem, RemoteServer, StdioServer
 from .config_file import write_private
-from .pinning import Flagged, Observation, _observe_one, merge_pins, observed_definitions, screen_first_pins
+from .pinning import (
+    Flagged,
+    Observation,
+    _observe_one,
+    configured_withdrawals,
+    merge_pins,
+    observed_definitions,
+    screen_first_pins,
+)
 from .smoke_test import DEFAULT_TIMEOUT_SECONDS, MIN_PER_SERVER_TIMEOUT_SECONDS
 
 
@@ -60,7 +68,7 @@ class ImportReport:
     problems: list[EntryProblem] = field(default_factory=list)
     #: Where the previous config was kept, or None when there was none to keep.
     backup: Path | None = None
-    #: Tools whose description the screen flagged as they were pinned (#1803).
+    #: Tools whose description the screen flagged as they were pinned (#1803), withheld for it (#2339).
     flagged: Flagged = field(default_factory=dict)
 
 
@@ -99,6 +107,9 @@ def import_client_servers(
             as not imported and left in their client.
         timeout_s: Shared across the servers started, as `mcp-hangar pin` shares it.
         observe: Starts one server and digests its tools; a seam for tests.
+
+    Raises:
+        ConfigurationError: A `withdrawn` list in the file is not a list of names; nothing is written.
     """
     report = ImportReport()
     existing = _load(config_path)
@@ -130,7 +141,7 @@ def import_client_servers(
 
     if report.imported:
         report.flagged = screen_first_pins({**existing, "mcp_servers": servers}, observed_definitions(observations))
-        merged = merge_pins({**existing, "mcp_servers": servers}, observations)
+        merged = merge_pins({**existing, "mcp_servers": servers}, observations, report.flagged)
         if ((merged.get("tool_access") or {}).get("mode")) == "front_door":
             # Served as the client served it: every tool it was seen to have (#1372).
             for observation in observations:
@@ -148,16 +159,19 @@ def colliding_tools(config: dict[str, Any]) -> dict[str, list[str]]:
     servers serve routes nowhere: both are left out of `tools/list`
     (`flat_tool_name_collision`). An import can bring that about without any
     one server being wrong, so `init` says it. Read from the pins, which hold
-    every tool a server served when it was started; empty unless the config
-    is in `front_door` mode, the only one with a flat listing.
+    every tool a server served when it was started, less the withdrawn ones,
+    which are not listed and so collide with nothing (#2339); empty unless the
+    config is in `front_door` mode, the only one with a flat listing.
     """
     if ((config.get("tool_access") or {}).get("mode")) != "front_door":
         return {}
+    withdrawn = configured_withdrawals(config)
     servers_of: dict[str, list[str]] = {}
     for server, spec in (config.get("mcp_servers") or {}).items():
         pins = ((spec or {}).get("tool_projection") or {}).get("pins") or {}
         for tool in pins:
-            servers_of.setdefault(tool, []).append(server)
+            if tool not in withdrawn.get(server, []):
+                servers_of.setdefault(tool, []).append(server)
     return {tool: servers for tool, servers in servers_of.items() if len(servers) > 1}
 
 
