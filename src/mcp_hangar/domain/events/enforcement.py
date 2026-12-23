@@ -374,6 +374,12 @@ class ToolPinRecorded(DomainEvent):
         approved_by: Who approved it. A pin comes from the configuration file, which
             carries no author, so this is ``config``; the file is the authority.
         source: Where the pin was read from (``config``).
+        approved_definition: The approved ``description`` and ``annotations`` of a
+            three-digest pin (ADR-033 §3), each left out when it is longer than the
+            ledger keeps. Set only on a backfill: a line that adds this text to a
+            pin and changes no pin. Text the upstream wrote, so a sink escapes it.
+            One field of a known event, not an event of its own, because an older
+            replica drops an unknown field and cannot read an unknown event.
     """
 
     mcp_server_id: str
@@ -388,6 +394,7 @@ class ToolPinRecorded(DomainEvent):
     form: str = "legacy"
     approved_by: str = "config"
     source: str = "config"
+    approved_definition: dict[str, Any] | None = None
     schema_version: int = 1
 
     @property

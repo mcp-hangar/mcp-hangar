@@ -1,0 +1,1 @@
+**core:** `McpServerService` in `mcp_hangar.application.services`, its legacy alias, and `McpServer.to_status_dict()` are removed. Nothing in the gateway created or called them. Code that imports the package uses the command and query buses, or `Hangar`, instead

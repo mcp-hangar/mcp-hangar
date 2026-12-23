@@ -226,6 +226,8 @@ async def list_tool_pins(request: Request) -> HangarJSONResponse:
                 continue
             if confined is not None and event.tenant_id != confined:
                 continue
+            if isinstance(event, ToolPinRecorded) and event.approved_definition is not None:
+                continue  # it adds the approved text and changes no pin (#2445)
             recorded = isinstance(event, ToolPinRecorded)
             entry = {
                 "event": "recorded" if recorded else "revoked",
