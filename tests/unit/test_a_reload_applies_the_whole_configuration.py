@@ -470,7 +470,7 @@ class TestGovernanceAcrossAReload:
         self, gateway: _Gateway, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """As startup replays the store after the file, so a reload and a restart agree."""
-        stored = [("provider", SERVER, DENY_Y, STAMP), ("group", "g", DENY_Y, None)]
+        stored = [("provider", SERVER, DENY_Y, STAMP, False), ("group", "g", DENY_Y, None, False)]
         store = SimpleNamespace(list_stamped_policies=lambda: stored)
         monkeypatch.setattr(get_context(), "auth_components", SimpleNamespace(tap_store=store))
         governed = _config(servers={SERVER: _server(tools={"deny_list": ["x"]})})
@@ -611,7 +611,7 @@ class _PolicyStore:
 
 @pytest.fixture
 def store(monkeypatch: pytest.MonkeyPatch) -> _PolicyStore:
-    policy_store = _PolicyStore([("provider", SERVER, DENY_Y, STAMP)])
+    policy_store = _PolicyStore([("provider", SERVER, DENY_Y, STAMP, False)])
     monkeypatch.setattr(get_context(), "auth_components", SimpleNamespace(tap_store=policy_store))
     return policy_store
 
@@ -661,7 +661,7 @@ class TestTheStoredPoliciesAcrossAReload:
         def a_rest_write_lands(full_config: dict[str, Any]) -> None:
             """Between the read when the reload was prepared and its commit."""
             apply_sections(full_config)
-            store.rows = [("provider", SERVER, DENY_Z, STAMP)]
+            store.rows = [("provider", SERVER, DENY_Z, STAMP, False)]
             get_tool_access_resolver().set_mcp_server_policy(SERVER, DENY_Z)
 
         monkeypatch.setattr(loader, "apply_process_config", a_rest_write_lands)

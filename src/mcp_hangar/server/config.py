@@ -619,11 +619,62 @@ def forget_stored_server_policies(mcp_server_ids: list[str]) -> set[str]:
 
 
 class StoredServerPolicies:
-    """`IStoredToolAccessPolicies` over `forget_stored_server_policies` (#2298)."""
+    """`IStoredToolAccessPolicies` over the REST endpoint's policy store (#2298, #2237)."""
 
     def forget(self, mcp_server_id: str) -> None:
         """Delete the stored policies of a server that was removed, where no peer reads them."""
         forget_stored_server_policies([mcp_server_id])
+
+    def created(self, mcp_server_id: str) -> None:
+        """Mark the row under a new server's id as an earlier server's, and drop it here (#2237).
+
+        Only where the store that holds the row also holds the fleet, so the
+        create proved that no replica runs another REST server under the id.
+        Elsewhere this process remembers it, as for a hot-loaded server.
+        """
+        store = _tap_store()
+        if store is None:
+            return
+        from .bootstrap.composition import get_persistence_backend
+
+        backend = get_persistence_backend()
+        if backend is None or backend.tool_access_policy_store() is not store:
+            self.hot_loaded(mcp_server_id)
+            return
+        try:
+            store.supersede_policy("provider", mcp_server_id)
+        except Exception as e:  # noqa: BLE001 -- fault-barrier: the server is recorded; an unmarked row only narrows
+            logger.warning("stored_tool_access_policy_not_superseded", mcp_server_id=mcp_server_id, error=str(e))
+            return
+        self.registered_by_peer(mcp_server_id)
+
+    def hot_loaded(self, mcp_server_id: str) -> None:
+        """Drop an earlier server's policy here and keep a reload from putting it back; no row changes (#2237)."""
+        store = _tap_store()
+        if store is None:
+            return
+        try:
+            stamped = store.get_server_stamp("provider", mcp_server_id) is not None
+        except Exception as e:  # noqa: BLE001 -- fault-barrier: a policy left in force only narrows
+            logger.warning("stored_tool_access_policy_unreadable", mcp_server_id=mcp_server_id, error=str(e))
+            return
+        if stamped:
+            from ..domain.services import get_tool_access_resolver
+
+            get_tool_access_resolver().start_new_server(mcp_server_id)
+
+    def registered_by_peer(self, mcp_server_id: str) -> None:
+        """Drop the stored policy held here if its row is marked as an earlier server's (#2237)."""
+        store = _tap_store()
+        if store is None:
+            return
+        from ..domain.services import get_tool_access_resolver
+
+        try:
+            if store.is_superseded("provider", mcp_server_id):
+                get_tool_access_resolver().clear_stored_policy("provider", mcp_server_id)
+        except Exception as e:  # noqa: BLE001 -- fault-barrier: a policy left in force only narrows
+            logger.warning("stored_tool_access_policy_unreadable", mcp_server_id=mcp_server_id, error=str(e))
 
 
 def _stamps_now(rows: list[Any], servers: dict[str, Any]) -> dict[str, str | None]:
