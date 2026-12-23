@@ -49,7 +49,7 @@ BANNERS = {"kept": "kept is up", "added": "added is up", "hot-one": "hot-one is 
 def _config() -> dict[str, Any]:
     return {
         "config_reload": {"enabled": False},
-        "mcp_servers": {"kept": _server(env={"MOCK_STDERR_BANNER": BANNERS["kept"]})},
+        "mcp_servers": {"kept": _server(env={"MOCK_STDERR_BANNER": BANNERS["kept"].replace(" ", "_")})},
     }
 
 
@@ -107,7 +107,7 @@ class _FakeInstaller:
             install_path=None,
             command=[sys.executable, str(MOCK_PROVIDER)],
             mode=McpServerMode.SUBPROCESS,
-            env={"MOCK_STDERR_BANNER": BANNERS[package.identifier]},
+            env={"MOCK_STDERR_BANNER": BANNERS[package.identifier].replace(" ", "_")},
         )
 
     async def uninstall(self, installed: Any) -> None:
@@ -167,7 +167,10 @@ class _HotGateway(_LogGateway):
         return self.client.delete(f"/api/mcp_servers/{mcp_server}").status_code
 
     def add(self, mcp_server: str) -> int:
-        body = {"mcp_server_id": mcp_server, **_server(env={"MOCK_STDERR_BANNER": BANNERS[mcp_server]})}
+        body = {
+            "mcp_server_id": mcp_server,
+            **_server(env={"MOCK_STDERR_BANNER": BANNERS[mcp_server].replace(" ", "_")}),
+        }
         return self.client.post("/api/mcp_servers", json=body).status_code
 
 
