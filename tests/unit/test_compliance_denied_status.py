@@ -92,3 +92,22 @@ def test_other_statuses_are_unchanged(fmt: str) -> None:
     line = _export(fmt, status="success")
 
     assert "Denied" not in line and "gate" not in line
+
+
+@pytest.mark.parametrize(
+    ("fmt", "marker"),
+    [
+        ("cef", "|104|Tool Invocation Input Required|1|"),
+        ("leef", "|104|"),
+        ("jsonlines", '"event_type": "ToolInvocationInputRequired"'),
+        ("syslog", " 104 "),
+    ],
+)
+def test_a_call_answered_with_a_question_is_its_own_event_type(fmt: str, marker: str) -> None:
+    """Neither completed nor merely requested: the upstream answered ``input_required`` (#2431)."""
+    line = _export(fmt, status="input_required")
+    assert marker in line
+    assert "ToolInvocationCompleted" not in line
+    assert "ToolInvocationRequested" not in line
+    if fmt == "syslog":
+        assert line.startswith("<134>1 ")  # informational, as a completed call
