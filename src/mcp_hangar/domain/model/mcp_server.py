@@ -66,6 +66,7 @@ from ..exceptions import (
     UpstreamPeerKeyMismatchError,
 )
 from ..security.argument_redaction import redact_arguments, redact_http_headers
+from ..security.server_output_redaction import server_output_redactor
 from ..services.error_diagnostics import collect_startup_diagnostics
 from ..value_objects import CorrelationId, HealthCheckInterval, IdleTTL, McpServerId, McpServerMode, McpServerState
 from ..value_objects.capabilities import McpServerCapabilities, ViolationSeverity, ViolationType
@@ -550,6 +551,8 @@ class McpServer(AggregateRoot):
         self._ready_event = threading.Event()
         self._ready_event.set()
         self._start_error: Exception | None = None
+        #: Redacts what the process started last prints; set when one is started.
+        self._redact_output = self._output_redactor()
 
         # Tool refresh deduplication
         # Prevents concurrent invoke_tool() calls from issuing duplicate
@@ -1209,6 +1212,9 @@ class McpServer(AggregateRoot):
         """Create and return the appropriate client based on mode."""
         from mcp_hangar.infrastructure.launchers import get_launcher
 
+        # What this process is given, kept for as long as it prints: an update
+        # while it runs changes the server's own copy (#2482).
+        self._redact_output = self._output_redactor()
         launcher: Any = get_launcher(self._mode.value)
         config = self._get_launch_config()
         self._starting_with = connection_declaration(config.get("endpoint"), config.get("tls_config"))
@@ -1293,6 +1299,7 @@ class McpServer(AggregateRoot):
             return
 
         mcp_server_id = self.mcp_server_id
+        redact = self._redact_output
         last_lines: deque[str] = deque(maxlen=_STDERR_TAIL_LINES)
         ended = threading.Event()
 
@@ -1301,7 +1308,7 @@ class McpServer(AggregateRoot):
                 for raw_line in stderr_pipe:
                     line = raw_line.rstrip("\n")
                     last_lines.append(line[-_STDERR_TAIL_CHARS:])
-                    self._log_output(line)
+                    self._log_output(line, redact=redact)
             except Exception:  # noqa: BLE001 -- fault-barrier: reader thread must not crash on pipe error
                 # Say so: capture ends here, and it used to end without a trace (#1688).
                 logger.warning("stderr_reader_stopped", mcp_server_id=mcp_server_id, exc_info=True)
@@ -1314,29 +1321,39 @@ class McpServer(AggregateRoot):
 
         hand_over = getattr(client, "hand_over_stderr", None)
         if hand_over is not None:
-            hand_over(_tail, self._log_output)
+            hand_over(_tail, lambda text: self._log_output(text, redact=redact))
 
         t = threading.Thread(target=_reader, daemon=True, name=f"stderr-reader-{mcp_server_id}")
         t.start()
 
-    def _log_output(self, text: str, stream: Literal["stdout", "stderr"] = "stderr") -> None:
+    def _output_redactor(self) -> Callable[[str], str]:
+        """The redactor for what a process started now prints: it knows this server's own values."""
+        arguments = [*(self._command or [])[1:], *(self._container_command or []), *(self._container_args or [])]
+        return server_output_redactor(arguments, self._env or {})
+
+    def _log_output(
+        self,
+        text: str,
+        stream: Literal["stdout", "stderr"] = "stderr",
+        redact: Callable[[str], str] | None = None,
+    ) -> None:
         """Append what the server printed or answered to its log buffer, if it has one.
 
         Redacted here, at the source: a server's output routinely contains
         tokens, keys and connection strings, and the /logs API serves this
         content verbatim. Scrubbed before it ever enters the buffer, every
-        downstream consumer is safe.
+        downstream consumer is safe. *redact* is that of the process that
+        printed it, or by default of the one started last.
         """
-        from ...redactor import get_default_redactor
         from ..value_objects.log import LogLine
 
         log_buffer = self._log_buffer
         if log_buffer is None:
             return
-        redactor = get_default_redactor()
+        redact = redact or self._redact_output
         for line in text.split("\n") if text else [""]:
             log_buffer.append(
-                LogLine(mcp_server_id=self.mcp_server_id, stream=stream, content=redactor.redact(line.rstrip("\r")))
+                LogLine(mcp_server_id=self.mcp_server_id, stream=stream, content=redact(line.rstrip("\r")))
             )
 
     def _span_labels(self) -> dict[str, Any]:
