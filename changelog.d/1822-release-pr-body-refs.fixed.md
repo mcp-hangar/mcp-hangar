@@ -1,0 +1,1 @@
+**release:** merging a release PR no longer closes an issue that a commit only references with `Refs #N`. The release PR body now says `closes` only for issues the commit itself closes, and `refs` for the rest.
