@@ -32,7 +32,7 @@ from mcp_hangar.domain.services.digest_computation import compute_tool_digest
 from mcp_hangar.domain.value_objects import McpServerState
 from mcp_hangar.server.cli.main import app
 from mcp_hangar.server.cli.services import pinning, smoke_test
-from mcp_hangar.server.cli.services.pinning import Drift, Observation, find_drift
+from mcp_hangar.server.cli.services.pinning import Drift, Observation, find_drift, three_digest_pin
 
 SERVER = "store"
 SCHEMA = {"type": "object"}
@@ -46,6 +46,7 @@ def _tool(name: str, **fields: Any) -> ToolSchema:
 
 GOOD = _tool("write_item")
 GOOD_DIGEST = compute_tool_digest(GOOD.to_dict()).sha256
+GOOD_PIN = three_digest_pin(GOOD.to_dict())
 SERVED = [
     _tool("read_item", description=UNSERVABLE_TEXT),  # no UTF-8 encoding
     _tool("count_item", description=42),  # hashes, but is not an MCP Tool
@@ -105,7 +106,7 @@ def test_write_pins_the_other_tools_and_names_the_skipped_ones(tmp_path):
     result = CliRunner().invoke(app, ["pin", "--config", str(config), "--write"])
 
     assert result.exit_code == 2, result.output
-    assert pins_in(config) == {"write_item": GOOD_DIGEST}
+    assert pins_in(config) == {"write_item": GOOD_PIN}
     assert "pinned store: 1 tool(s)" in result.stdout
     assert "skipped store.read_item: its definition cannot be served (UnicodeEncodeError)" in result.stdout
     assert "skipped store.count_item: its definition cannot be served (ValidationError)" in result.stdout
@@ -119,7 +120,7 @@ def test_write_keeps_the_pin_a_skipped_tool_already_has(tmp_path):
     result = CliRunner().invoke(app, ["pin", "--config", str(config), "--write"])
 
     assert result.exit_code == 2, result.output
-    assert pins_in(config) == {"read_item": OLD_PIN, "write_item": GOOD_DIGEST}
+    assert pins_in(config) == {"read_item": OLD_PIN, "write_item": GOOD_PIN}
 
 
 def test_json_names_each_skipped_tool_and_its_error_type(tmp_path):
@@ -127,7 +128,7 @@ def test_json_names_each_skipped_tool_and_its_error_type(tmp_path):
 
     assert result.exit_code == 2, result.output
     answer = json.loads(result.stdout)
-    assert answer["digests"] == {SERVER: {"write_item": GOOD_DIGEST}}
+    assert answer["digests"] == {SERVER: {"write_item": GOOD_PIN}}
     assert answer["skipped"] == {SERVER: {"count_item": "ValidationError", "read_item": "UnicodeEncodeError"}}
     assert answer["unreachable"] == {}
 
@@ -158,7 +159,7 @@ def test_the_init_smoke_test_pins_the_other_tools_and_names_the_skipped_ones(tmp
 
     [server] = result.results
     assert server.success
-    assert server.digests == {"write_item": GOOD_DIGEST}
+    assert server.digests == {"write_item": GOOD_PIN}
     assert set(server.definitions) == {"write_item"}
     assert server.skipped == {"count_item": "ValidationError", "read_item": "UnicodeEncodeError"}
     assert (

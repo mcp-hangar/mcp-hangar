@@ -276,7 +276,7 @@ class ConfigFileManager:
         mcp_servers: list[McpServerDefinition],
         configs: dict[str, dict],
         deps: DependencyStatus | None = None,
-        pins: dict[str, dict[str, str]] | None = None,
+        pins: dict[str, dict[str, dict[str, str]]] | None = None,
         withdrawn: dict[str, list[str]] | None = None,
     ) -> str:
         """Generate initial config.yaml content.
@@ -291,7 +291,7 @@ class ConfigFileManager:
             mcp_servers: List of mcp_servers to configure.
             configs: Dictionary mapping mcp_server names to their configurations.
             deps: Optional dependency status for runtime selection.
-            pins: `{mcp_server: {tool: sha256}}` observed during the smoke test.
+            pins: `{mcp_server: {tool: three-digest pin}}` observed during the smoke test.
                 Absent (or `--skip-test`) means no pins are written -- an
                 unverified pin would be worse than none, since it would refuse
                 every call to a tool nobody digested.
@@ -350,13 +350,14 @@ class ConfigFileManager:
                 lines.append("      # None yet: `mcp-hangar pin --write` writes each tool it finds under pins.")
             lines.append(f"      flat: {json.dumps(sorted(server_pins))}")
             if server_pins:
-                lines.append("      # A tool whose schema or description changes stops being")
+                lines.append("      # A tool whose schema, description or annotations change stops being")
                 lines.append("      # callable until you re-pin it: `mcp-hangar pin --check`")
                 lines.append("      # shows the drift, `--write` adopts it.")
                 lines.append("      digest_enforcement: block")
                 lines.append("      pins:")
-                for tool, digest in sorted(server_pins.items()):
-                    lines.append(f"        {tool}: {digest}")
+                for tool, pin in sorted(server_pins.items()):
+                    lines.append(f"        {tool}:")
+                    lines.extend(f"          {member}: {digest}" for member, digest in pin.items())
             if held := (withdrawn or {}).get(mcp_server.name):
                 lines.append("      # Withheld: the description reads like an instruction to the agent.")
                 lines.append("      # Review it, then remove the name here to serve the tool. Keep its pin.")
@@ -403,7 +404,7 @@ class ConfigFileManager:
         mcp_servers: list[McpServerDefinition],
         configs: dict[str, dict],
         deps: DependencyStatus | None = None,
-        pins: dict[str, dict[str, str]] | None = None,
+        pins: dict[str, dict[str, dict[str, str]]] | None = None,
         withdrawn: dict[str, list[str]] | None = None,
     ) -> None:
         """Write initial configuration to file.
@@ -412,7 +413,7 @@ class ConfigFileManager:
             mcp_servers: List of mcp_servers to configure.
             configs: Dictionary mapping mcp_server names to their configurations.
             deps: Optional dependency status for runtime selection.
-            pins: `{mcp_server: {tool: sha256}}` to write under each server's
+            pins: `{mcp_server: {tool: three-digest pin}}` to write under each server's
                 `tool_projection`.
             withdrawn: `{mcp_server: [tool]}` to write beside the pins.
         """

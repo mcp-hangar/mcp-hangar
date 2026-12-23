@@ -32,6 +32,7 @@ from pathlib import Path
 import pytest
 import yaml
 
+from mcp_hangar.domain.value_objects.tool_digest import DigestParts
 from tests._hangar_executable import hangar_executable
 
 pytestmark = [pytest.mark.live, pytest.mark.t0]
@@ -90,7 +91,11 @@ def test_pin_reports_a_digest_for_every_tool_the_server_serves(config: Path):
     assert result.returncode == 0, result.stderr
     reported = yaml.safe_load(result.stdout)
     assert "echo" in reported["demo"], reported
-    assert len(reported["demo"]["echo"]) == 64
+    assert {member: len(sha) for member, sha in reported["demo"]["echo"].items()} == {
+        "structure": 64,
+        "description": 64,
+        "annotations": 64,
+    }
 
 
 def test_write_then_check_agree(config: Path):
@@ -113,7 +118,8 @@ def test_a_changed_description_is_drift(config: Path):
     # Exit 1 is the contract a pre-commit hook or CI step reads.
     assert result.returncode == 1, result.stdout
     assert "drift" in result.stdout
-    assert pinned in result.stdout  # the diff names what was pinned...
+    assert "description changed" in result.stdout
+    assert DigestParts(**pinned).sha256 in result.stdout  # the diff names what was pinned...
     assert result.stdout.count("\n") >= 3  # ...and what is served now
 
 
