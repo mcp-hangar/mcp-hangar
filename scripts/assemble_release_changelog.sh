@@ -31,6 +31,39 @@ fi
 
 echo "Release branch: ${branch}"
 
+# Correct the release PR's body before anything below can exit.
+#
+# release-please renders a commit's `Refs #N` as `closes #N`, and merging the
+# release PR then closes unfinished work (#1822). It rewrites the body on any
+# run, including one with no fragments to assemble or a branch that is behind,
+# so this cannot wait for the assembly. Running it here also means the script is
+# still in the tree: the checkout below may take it away.
+#
+# REST, not `gh pr edit`: that command first queries the PR's reviewers and
+# projects, which an app token may not read. This needs `pull-requests: write`
+# and nothing else, sends the body alone, and leaves labels and title as they
+# are.
+#
+# Every step is checked by hand, because `set -e` is off inside an `||` list.
+sanitize_pr_body() {
+  local dir number
+  dir=$(mktemp -d) || return 1
+  gh pr list --repo "$REPO" --state open --head "$branch" --json number,body,isCrossRepository \
+    --jq '[.[] | select(.isCrossRepository | not)][0] // empty' > "${dir}/pr.json" || return 1
+  python3 scripts/sanitize_release_pr_body.py --repo "$REPO" < "${dir}/pr.json" > "${dir}/payload.json" || return 1
+  if [ ! -s "${dir}/payload.json" ]; then
+    echo "The release PR body closes only what its commits close."
+    return 0
+  fi
+  number=$(python3 -c 'import json,sys;print(int(json.load(sys.stdin)["number"]))' < "${dir}/pr.json") || return 1
+  GH_TOKEN="$PUSH_TOKEN" gh api --silent -X PATCH "repos/${REPO}/pulls/${number}" --input "${dir}/payload.json" || return 1
+  echo "Rewrote non-closing references in the body of PR #${number}."
+}
+
+# A warning, never a failure: a wrong `closes` is repaired by reopening an
+# issue, a release that did not get its notes is not.
+sanitize_pr_body || echo "::warning::Could not correct the release PR body. Before merging, check that every \"closes #N\" in it is meant."
+
 # Take the assembler OUT of the tree before switching to the release branch.
 #
 # The checkout below replaces the whole working tree, and the release branch is
