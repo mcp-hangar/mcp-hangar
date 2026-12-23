@@ -11,6 +11,7 @@ Sensitive fields are stripped from GET responses so secrets are never leaked.
 import difflib
 import json
 import os
+from typing import Any
 
 import yaml
 from starlette.concurrency import run_in_threadpool
@@ -19,7 +20,7 @@ from starlette.routing import Route
 
 from ...application.commands.commands import ReloadConfigurationCommand
 from ...domain.exceptions import ConfigurationUnavailableError, ValidationError
-from ...domain.security.argument_redaction import redact_arguments, redact_http_headers
+from ...domain.security.argument_redaction import command_summary, redact_arguments, redact_http_headers
 from ..bootstrap.composition import get_running_config_path
 from ..config_serializer import serialize_full_config, write_config_backup
 from .actor import request_actor
@@ -85,6 +86,47 @@ def _redact_upstream_headers(node: object) -> None:
             _redact_upstream_headers(item)
 
 
+def _summarise_commands(config: dict) -> dict:
+    """A copy of *config* with each server's command as program and argument count (#2481).
+
+    An argument has no name to tell a credential by, so the served form holds
+    none. A server's `args` are counted with its `command`, as they are run
+    together. Every record under `mcp_servers`, a group's inline member included;
+    the backup file does not pass here and keeps the command.
+    """
+
+    def walk(node: Any) -> Any:
+        if isinstance(node, list):
+            return [walk(item) for item in node]
+        if not isinstance(node, dict):
+            return node
+        # `env` is a map of the operator's own names, which may be `command` too.
+        record = {key: value if key == "env" else walk(value) for key, value in node.items()}
+        parts = [
+            part
+            for key in ("command", "args")
+            if isinstance(value := node.get(key), str | list)
+            for part in ([value] if isinstance(value, str) else value)
+        ]
+        if parts:
+            summary = command_summary(parts)
+            if isinstance(node.get("command"), str | list):
+                record["command"] = summary["command"]
+            else:  # `args` alone: the program is the image's own
+                summary["argument_count"] = len(parts)
+            if isinstance(node.get("args"), str | list):
+                del record["args"]
+            record["argument_count"] = summary["argument_count"]
+        return record
+
+    return {key: walk(value) if key == "mcp_servers" else value for key, value in config.items()}
+
+
+def _as_yaml(config: dict) -> str:
+    text: str = yaml.safe_dump(config, default_flow_style=False, sort_keys=True, allow_unicode=True)
+    return text
+
+
 async def get_config(request: Request) -> HangarJSONResponse:
     """Return sanitized current server configuration.
 
@@ -92,7 +134,8 @@ async def get_config(request: Request) -> HangarJSONResponse:
     minimal dict derived from the mcp_server registry.
 
     Sensitive fields (containing 'secret', 'key', 'token', 'password') are
-    stripped before the response is returned.
+    stripped before the response is returned, and a command is its program and
+    ``argument_count``.
 
     Returns:
         JSON with {"config": {...}} containing sanitized configuration.
@@ -108,7 +151,7 @@ async def get_config(request: Request) -> HangarJSONResponse:
         # Fallback: minimal operational config
         config_dict = {"mcp_servers": []}
 
-    return HangarJSONResponse({"config": _sanitize(config_dict)})
+    return HangarJSONResponse({"config": _summarise_commands(_sanitize(config_dict))})
 
 
 async def reload_config(request: Request) -> HangarJSONResponse:
@@ -161,13 +204,14 @@ async def export_config(request: Request) -> HangarJSONResponse:
     """Serialize current in-memory state to a YAML string.
 
     Calls serialize_full_config() to capture the current mcp_server and group
-    configuration, then serialises it to YAML.
+    configuration, then serialises it to YAML. A command is exported as its
+    program and ``argument_count``, so the export does not restore it.
 
     Returns:
         JSON with {"yaml": "<full config as YAML string>"} and HTTP 200.
     """
-    config_dict = await run_in_threadpool(serialize_full_config)
-    yaml_str = yaml.safe_dump(config_dict, default_flow_style=False, sort_keys=True, allow_unicode=True)
+    config_dict = _summarise_commands(await run_in_threadpool(serialize_full_config))
+    yaml_str = _as_yaml(config_dict)
     return HangarJSONResponse({"yaml": yaml_str})
 
 
@@ -236,7 +280,8 @@ async def diff_config(request: Request) -> HangarJSONResponse:
     Returns:
         JSON with:
           - ``has_diff``: True if the on-disk and in-memory configs differ.
-          - ``diff``: Unified diff string (empty when ``has_diff`` is False).
+          - ``diff``: Unified diff string (empty when ``has_diff`` is False, and
+            when only the text of an argument differs, which is not shown).
           - ``on_disk``: Sanitized on-disk config dict (``{}`` if file missing).
           - ``in_memory``: Current in-memory config dict.
     """
@@ -263,9 +308,14 @@ async def diff_config(request: Request) -> HangarJSONResponse:
         # reports no diff.
         on_disk_raw = _sanitize(on_disk_raw)
         in_memory = _sanitize(serialize_full_config())
+        # Compared with the arguments still there: a changed one is a difference,
+        # though only their number is served.
+        has_diff = _as_yaml(on_disk_raw) != _as_yaml(in_memory)
+        on_disk_raw = _summarise_commands(on_disk_raw)
+        in_memory = _summarise_commands(in_memory)
 
-        on_disk_yaml = yaml.safe_dump(on_disk_raw, default_flow_style=False, sort_keys=True, allow_unicode=True)
-        in_memory_yaml = yaml.safe_dump(in_memory, default_flow_style=False, sort_keys=True, allow_unicode=True)
+        on_disk_yaml = _as_yaml(on_disk_raw)
+        in_memory_yaml = _as_yaml(in_memory)
 
         diff_lines = list(
             difflib.unified_diff(
@@ -278,7 +328,7 @@ async def diff_config(request: Request) -> HangarJSONResponse:
         diff_str = "".join(diff_lines)
 
         return {
-            "has_diff": bool(diff_str),
+            "has_diff": has_diff,
             "diff": diff_str,
             "on_disk": on_disk_raw,
             "in_memory": in_memory,
