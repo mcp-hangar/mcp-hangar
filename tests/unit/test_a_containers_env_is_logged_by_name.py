@@ -94,6 +94,8 @@ def test_no_env_value_is_logged_at_any_level(
 ) -> None:
     log_file = tmp_path / "hangar.log"
     setup_logging(level="DEBUG", json_format=json_format, log_file=str(log_file))
+    # A module's logger cached here would keep this configuration after the test.
+    structlog.configure(cache_logger_on_first_use=False)
     server = _server(mode, image, tmp_path / "docker")
 
     error = ""
