@@ -39,6 +39,7 @@ CREATE TABLE IF NOT EXISTS {table} (
     approval_timeout_seconds INTEGER,
     approval_channel VARCHAR(64),
     server_stamp TEXT,
+    superseded_at TIMESTAMP WITH TIME ZONE,
     updated_at  TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
     PRIMARY KEY (scope, target_id)
 );
@@ -54,6 +55,7 @@ ALTER TABLE {table} ADD COLUMN IF NOT EXISTS approval_list JSONB NOT NULL DEFAUL
 ALTER TABLE {table} ADD COLUMN IF NOT EXISTS approval_timeout_seconds INTEGER;
 ALTER TABLE {table} ADD COLUMN IF NOT EXISTS approval_channel VARCHAR(64);
 ALTER TABLE {table} ADD COLUMN IF NOT EXISTS server_stamp TEXT;
+ALTER TABLE {table} ADD COLUMN IF NOT EXISTS superseded_at TIMESTAMP WITH TIME ZONE;
 """
 
 
@@ -170,6 +172,7 @@ class PostgresToolAccessPolicyStore(IToolAccessPolicyStore):
                             approval_timeout_seconds = EXCLUDED.approval_timeout_seconds,
                             approval_channel = EXCLUDED.approval_channel,
                             server_stamp = EXCLUDED.server_stamp,
+                            superseded_at = NULL,
                             updated_at = NOW()
                         """,
                         (
@@ -251,12 +254,41 @@ class PostgresToolAccessPolicyStore(IToolAccessPolicyStore):
         Returns:
             List of (scope, target_id, policy) tuples.
         """
-        return [(scope, target_id, policy) for scope, target_id, policy, _ in self.list_stamped_policies()]
+        return [(scope, target_id, policy) for scope, target_id, policy, *_ in self.list_stamped_policies()]
 
-    def list_stamped_policies(self) -> list[tuple[str, str, ToolAccessPolicy, str | None]]:
-        """Every stored policy with the server its row was written for (#2331)."""
+    def list_stamped_policies(self) -> list[tuple[str, str, ToolAccessPolicy, str | None, bool]]:
+        """Every stored policy with its row's server stamp (#2331) and whether it is superseded (#2237)."""
         with self._connections.get_connection() as conn, conn.cursor() as cur:
-            cur.execute(f"SELECT scope, target_id, {_POLICY_COLUMNS}, server_stamp FROM {self._table}")
+            cur.execute(
+                f"SELECT scope, target_id, {_POLICY_COLUMNS}, server_stamp, "
+                f"COALESCE(superseded_at = updated_at, FALSE) FROM {self._table}"
+            )
             return [
-                (scope, target_id, _policy_from_row(rest[:-1]), rest[-1]) for scope, target_id, *rest in cur.fetchall()
+                (scope, target_id, _policy_from_row(rest[:-2]), rest[-2], rest[-1])
+                for scope, target_id, *rest in cur.fetchall()
             ]
+
+    def supersede_policy(self, scope: str, target_id: str) -> None:
+        """Mark a stamped row as an earlier server's (#2237); any later write voids the marker."""
+        with self._connections.get_connection() as conn:
+            try:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        f"UPDATE {self._table} SET superseded_at = updated_at "
+                        "WHERE scope = %s AND target_id = %s AND server_stamp IS NOT NULL",
+                        (scope, target_id),
+                    )
+                conn.commit()
+            except Exception:
+                # See initialize().
+                conn.rollback()
+                raise
+
+    def is_superseded(self, scope: str, target_id: str) -> bool:
+        """Whether the row is marked as an earlier server's and was not written since (#2237)."""
+        with self._connections.get_connection() as conn, conn.cursor() as cur:
+            cur.execute(
+                f"SELECT 1 FROM {self._table} WHERE scope = %s AND target_id = %s AND superseded_at = updated_at",
+                (scope, target_id),
+            )
+            return cur.fetchone() is not None

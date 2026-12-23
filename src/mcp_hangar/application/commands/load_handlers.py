@@ -112,6 +112,7 @@ class LoadMcpServerHandler(CommandHandler):
         log_buffers: ILogBuffers | None = None,
         trust: Callable[[], HotLoadTrust] | None = None,
         peer_key_names: Callable[[], Awaitable[dict[str, str]]] | None = None,
+        stored_policies: IStoredToolAccessPolicies | None = None,
     ):
         """Initialize the handler.
 
@@ -146,6 +147,9 @@ class LoadMcpServerHandler(CommandHandler):
                 never writes a configuration row, so the record is checked here:
                 a recorded name belongs to a key-pinned server (ADR-030 §9).
                 Omitted means no record, as on a gateway without durable storage.
+            stored_policies: Told of the loaded server, so a stored tool-access
+                row an earlier server left under the id does not govern it
+                (#2237). Omitted means such a row does.
         """
         self._registry_client = registry_client
         self._package_resolver = package_resolver
@@ -159,6 +163,7 @@ class LoadMcpServerHandler(CommandHandler):
         self._log_buffers = log_buffers
         self._trust = trust or HotLoadTrust
         self._peer_key_names = peer_key_names
+        self._stored_policies = stored_policies
 
     def _attach_log_buffer(self, mcp_server_id: str, mcp_server: Any) -> None:
         """Give the loaded server the log buffer its output is read from.
@@ -209,7 +214,9 @@ class LoadMcpServerHandler(CommandHandler):
         return None if tools_config is None else tools_config.to_policy()
 
     def _register_tool_policy(self, mcp_server_id: str, policy: ToolAccessPolicy | None) -> None:
-        """Register a policy built by `_build_tool_policy`, if there is one."""
+        """Drop a policy stored for an earlier server (#2237); register the one `_build_tool_policy` built, if any."""
+        if self._stored_policies is not None:
+            self._stored_policies.hot_loaded(mcp_server_id)
         if policy is None:
             return
 

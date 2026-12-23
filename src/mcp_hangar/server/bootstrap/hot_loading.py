@@ -107,6 +107,7 @@ def init_hot_loading(
             # trust on every reload, and each load asks for the one in force.
             trust=hot_load_trust,
             peer_key_names=runtime.config_repository.get_peer_key_names if runtime.config_repository else None,
+            stored_policies=StoredServerPolicies(),
         )
 
         unload_handler = UnloadMcpServerHandler(

@@ -25,6 +25,7 @@ CREATE TABLE IF NOT EXISTS tool_access_policies (
     approval_timeout_seconds INTEGER,
     approval_channel TEXT,
     server_stamp TEXT,
+    superseded_at TEXT,
     updated_at  TEXT NOT NULL DEFAULT (datetime('now')),
     PRIMARY KEY (scope, target_id)
 );
@@ -38,6 +39,7 @@ _ADDED_COLUMNS = (
     ("approval_timeout_seconds", "INTEGER"),
     ("approval_channel", "TEXT"),
     ("server_stamp", "TEXT"),
+    ("superseded_at", "TEXT"),
 )
 
 #: The approval columns are nullable rather than carrying a SQL default: the
@@ -146,6 +148,7 @@ class SQLiteToolAccessPolicyStore:
                 approval_timeout_seconds = excluded.approval_timeout_seconds,
                 approval_channel = excluded.approval_channel,
                 server_stamp = excluded.server_stamp,
+                superseded_at = NULL,
                 updated_at = datetime('now')
             """,
             (
@@ -218,13 +221,44 @@ class SQLiteToolAccessPolicyStore:
         Returns:
             List of (scope, target_id, policy) tuples.
         """
-        return [(scope, target_id, policy) for scope, target_id, policy, _ in self.list_stamped_policies()]
+        return [(scope, target_id, policy) for scope, target_id, policy, *_ in self.list_stamped_policies()]
 
-    def list_stamped_policies(self) -> list[tuple[str, str, ToolAccessPolicy, str | None]]:
-        """Every stored policy with the server its row was written for (#2331)."""
+    def list_stamped_policies(self) -> list[tuple[str, str, ToolAccessPolicy, str | None, bool]]:
+        """Every stored policy with its row's server stamp (#2331) and whether it is superseded (#2237)."""
         conn = self._get_connection()
         rows = conn.execute("SELECT * FROM tool_access_policies").fetchall()
-        return [(row["scope"], row["target_id"], _policy_from_row(row), row["server_stamp"]) for row in rows]
+        return [
+            (
+                row["scope"],
+                row["target_id"],
+                _policy_from_row(row),
+                row["server_stamp"],
+                row["superseded_at"] == row["updated_at"],
+            )
+            for row in rows
+        ]
+
+    def supersede_policy(self, scope: str, target_id: str) -> None:
+        """Mark a stamped row as an earlier server's (#2237); any later write voids the marker."""
+        conn = self._get_connection()
+        conn.execute(
+            "UPDATE tool_access_policies SET superseded_at = updated_at "
+            "WHERE scope = ? AND target_id = ? AND server_stamp IS NOT NULL",
+            (scope, target_id),
+        )
+        conn.commit()
+
+    def is_superseded(self, scope: str, target_id: str) -> bool:
+        """Whether the row is marked as an earlier server's and was not written since (#2237)."""
+        row = (
+            self._get_connection()
+            .execute(
+                "SELECT 1 FROM tool_access_policies WHERE scope = ? AND target_id = ? AND superseded_at = updated_at",
+                (scope, target_id),
+            )
+            .fetchone()
+        )
+        return row is not None
 
     def close(self) -> None:
         """Close the thread-local connection."""
