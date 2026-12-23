@@ -454,8 +454,27 @@ class IToolAccessPolicyStore(Protocol):
         ...
 
     @abstractmethod
-    def list_stamped_policies(self) -> list[tuple[str, str, ToolAccessPolicy, str | None]]:
-        """Every stored policy with its ``server_stamp``, for the replay (#2331)."""
+    def list_stamped_policies(self) -> list[tuple[str, str, ToolAccessPolicy, str | None, bool]]:
+        """Every stored policy with its ``server_stamp`` (#2331) and `is_superseded`, for the replay."""
+        ...
+
+    @abstractmethod
+    def supersede_policy(self, scope: str, target_id: str) -> None:
+        """Mark a stamped row as an earlier server's, now that a new one has its id (#2237).
+
+        The row and its ``updated_at`` stay as they are: a replica whose file
+        declares the server still replays it. A row with no stamp is left
+        unmarked, because it may have been set ahead of the new server.
+        """
+        ...
+
+    @abstractmethod
+    def is_superseded(self, scope: str, target_id: str) -> bool:
+        """Whether the row is marked and was not written since (#2237).
+
+        The marker holds the ``updated_at`` it was set on, so any later write
+        voids it, one by an older release that does not know the marker too.
+        """
         ...
 
 
@@ -632,9 +651,16 @@ class NullToolAccessPolicyStore:
         """No policies stored."""
         return []
 
-    def list_stamped_policies(self) -> list[tuple[str, str, ToolAccessPolicy, str | None]]:
+    def list_stamped_policies(self) -> list[tuple[str, str, ToolAccessPolicy, str | None, bool]]:
         """No policies stored."""
         return []
+
+    def supersede_policy(self, scope: str, target_id: str) -> None:
+        """No-op."""
+
+    def is_superseded(self, scope: str, target_id: str) -> bool:
+        """No policies stored."""
+        return False
 
 
 class NullToolAccessPolicyEnforcer:

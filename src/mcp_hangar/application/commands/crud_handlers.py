@@ -256,6 +256,7 @@ class CreateMcpServerHandler(CommandHandler):
         drain: Callable[[str, float], bool] | None = None,
         groups: dict | None = None,
         declared_in_config: Callable[[str], bool] | None = None,
+        stored_policies: IStoredToolAccessPolicies | None = None,
     ) -> None:
         """Initialize the handler.
 
@@ -283,6 +284,9 @@ class CreateMcpServerHandler(CommandHandler):
             declared_in_config: Whether the configuration declares a server. A
                 row the file claimed is replaced by a create only when it does
                 not (#2171). Omitted means none is.
+            stored_policies: Told of a server created over REST, so a stored
+                tool-access row an earlier server left under the id does not
+                govern it (#2237). Omitted means such a row does.
         """
         self._repository = repository
         self._event_bus = event_bus
@@ -293,6 +297,7 @@ class CreateMcpServerHandler(CommandHandler):
         self._drain = drain
         self._groups = groups
         self._declared_in_config = declared_in_config
+        self._stored_policies = stored_policies
 
     def handle(self, command: CreateMcpServerCommand) -> dict[str, Any]:
         """Create a new mcp_server.
@@ -392,6 +397,12 @@ class CreateMcpServerHandler(CommandHandler):
             except PeerKeyNameRefused as e:
                 raise PeerKeyNameTaken(str(e)) from e
 
+        # Only once the row is this server's, so a refused create marks nothing.
+        # Not for discovery: a server that flapped out and back is the same one,
+        # and an operator's deny list on it must not lapse.
+        if command.provenance is Provenance.HUMAN and self._stored_policies is not None:
+            self._stored_policies.created(command.mcp_server_id)
+
         # Before it joins the repository, so nothing can start it -- and write
         # output -- with no buffer attached.
         if self._log_buffers is not None and self._log_buffers.attach(command.mcp_server_id, mcp_server):
@@ -462,11 +473,8 @@ class CreateMcpServerHandler(CommandHandler):
         replica whose file still declares the id reads its policy from this
         row at its next start, and must not find it gone. The operator's next
         push replaces it. The tool access policies are not carried: they left
-        with the server the file dropped (#1028), from the resolver and, where
-        no peer reads the store, from the store. A store a peer may share --
-        PostgreSQL, or a gateway with a lease keeper -- keeps the old server's
-        rows, and the next restart or reload replays them onto this one; they
-        only narrow (#2237). A payload that does not parse denies every tool,
+        with the server the file dropped (#1028), and a row a shared store
+        keeps for a peer is marked as the old server's (#2237). A payload that does not parse denies every tool,
         as recovery does.
         """
         if row.l7_policy is None:
@@ -1477,7 +1485,8 @@ def register_crud_handlers(
         drain: Waits for a server's calls in flight before discovery replaces
             it (#2091). None replaces at once.
         stored_policies: Where a deleted server's stored tool-access policies
-            are forgotten (#2298). None keeps them.
+            are forgotten (#2298), and an earlier server's are kept off a
+            created one (#2237). None keeps them.
     """
     # McpServer handlers
     command_bus.register(
@@ -1492,6 +1501,7 @@ def register_crud_handlers(
             drain=drain,
             groups=groups,
             declared_in_config=declared_in_config,
+            stored_policies=stored_policies,
         ),
     )
     command_bus.register(

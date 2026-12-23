@@ -282,7 +282,13 @@ class TestReplayTapPolicies:
 
         mock_tap_store = MagicMock()
         mock_tap_store.list_stamped_policies.return_value = [
-            ("provider", "my-provider", ToolAccessPolicy(allow_list=("tool_a", "tool_b"), deny_list=("tool_c",)), None),
+            (
+                "provider",
+                "my-provider",
+                ToolAccessPolicy(allow_list=("tool_a", "tool_b"), deny_list=("tool_c",)),
+                None,
+                False,
+            ),
         ]
 
         mock_resolver = MagicMock()
@@ -299,7 +305,7 @@ class TestReplayTapPolicies:
 
         mock_tap_store = MagicMock()
         mock_tap_store.list_stamped_policies.return_value = [
-            ("group", "my-group", ToolAccessPolicy(allow_list=("tool_x",)), None),
+            ("group", "my-group", ToolAccessPolicy(allow_list=("tool_x",)), None, False),
         ]
 
         mock_resolver = MagicMock()
@@ -316,7 +322,7 @@ class TestReplayTapPolicies:
 
         mock_tap_store = MagicMock()
         mock_tap_store.list_stamped_policies.return_value = [
-            ("member", "group1:member1", ToolAccessPolicy(allow_list=("tool_y",)), None),
+            ("member", "group1:member1", ToolAccessPolicy(allow_list=("tool_y",)), None, False),
         ]
 
         mock_resolver = MagicMock()
@@ -333,7 +339,7 @@ class TestReplayTapPolicies:
 
         mock_tap_store = MagicMock()
         mock_tap_store.list_stamped_policies.return_value = [
-            ("member", "standalone", ToolAccessPolicy(allow_list=("tool_z",)), None),
+            ("member", "standalone", ToolAccessPolicy(allow_list=("tool_z",)), None, False),
         ]
 
         mock_resolver = MagicMock()
@@ -350,8 +356,8 @@ class TestReplayTapPolicies:
 
         mock_tap_store = MagicMock()
         mock_tap_store.list_stamped_policies.return_value = [
-            ("provider", "p1", ToolAccessPolicy(allow_list=("tool_a",)), None),
-            ("provider", "p2", ToolAccessPolicy(allow_list=("tool_b",)), None),
+            ("provider", "p1", ToolAccessPolicy(allow_list=("tool_a",)), None, False),
+            ("provider", "p2", ToolAccessPolicy(allow_list=("tool_b",)), None, False),
         ]
 
         mock_resolver = MagicMock()
