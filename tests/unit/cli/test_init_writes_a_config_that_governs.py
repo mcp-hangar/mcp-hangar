@@ -32,7 +32,12 @@ NPX_ONLY = DependencyStatus(
     podman=RuntimeInfo("podman", None, False),
 )
 
-PINS = {"filesystem": {"read_file": "a" * 64, "write_file": "b" * 64}}
+PINS = {
+    "filesystem": {
+        "read_file": {"structure": "a" * 64, "description": "b" * 64, "annotations": "c" * 64},
+        "write_file": {"structure": "d" * 64, "description": "e" * 64, "annotations": "f" * 64},
+    }
+}
 
 
 def generate(tmp_path: Path, pins=None) -> dict:

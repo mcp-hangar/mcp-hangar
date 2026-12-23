@@ -6,13 +6,14 @@ computed digest, so writing a pin meant deriving a SHA-256 by hand from a
 canonicalization the operator could not see. The feature shipped enforceable and
 unreachable.
 
-Digests here come from `compute_tool_digest` -- the same function the projection
+Digests here come from `digest_computation` -- the same functions the projection
 registry uses to build what the gate compares against -- so a pin written from
 this output matches by construction rather than by two implementations agreeing.
 """
 
 from __future__ import annotations
 
+import json
 import shutil
 import time
 from dataclasses import dataclass, field
@@ -22,12 +23,18 @@ from typing import Any
 import yaml
 
 from ....application.read_models.tool_projection import definition_fault, shown_name
+from ....application.services.pin_ledger import approved_definition
 from ....domain.model.mcp_server import McpServer
 from ....domain.services.description_screen import DescriptionCue, screen_tool
-from ....domain.services.digest_computation import compute_tool_digest
+from ....domain.services.digest_computation import compute_digest_as, compute_three_digests, compute_tool_digest
+from ....domain.services.pin_change import PinChange, classify_pin_change
 from ....domain.value_objects import McpServerState
+from ....domain.value_objects.tool_digest import PinForm, ToolDigest
+from ....infrastructure.persistence.event_serializer import EventSerializationError, EventSerializer
 from ....logging_config import get_logger
-from ....server.config import load_configuration, withdrawal_names
+from ....server.config import _read_pin, load_configuration, withdrawal_names
+from ....stream_ids import stream_id_for_event
+from .refusal_log import EventStoreNotReadable, _read_rows, event_store_path
 from .smoke_test import DEFAULT_TIMEOUT_SECONDS, MIN_PER_SERVER_TIMEOUT_SECONDS, build_mcp_server
 
 logger = get_logger(__name__)
@@ -51,6 +58,11 @@ class Observation:
     def ok(self) -> bool:
         return self.error is None
 
+    @property
+    def pins(self) -> dict[str, dict[str, str]]:
+        """`{tool: pin}` for every tool served, each in the three-digest form (ADR-033 §7)."""
+        return {tool: three_digest_pin(definition) for tool, definition in self.definitions.items()}
+
 
 @dataclass
 class Drift:
@@ -62,6 +74,22 @@ class Drift:
     observed: str | None  # digest now; None when the tool is no longer served
     #: For a pin declared on a group: the member that serves *observed*; None when no member serves it.
     member: str | None = None
+    #: Which digests of a three-digest pin differ. *expected* and *observed* are then one digest over the three.
+    changed: tuple[str, ...] = ()
+
+
+def three_digest_pin(definition: dict[str, Any]) -> dict[str, str]:
+    """The pin of *definition* as the configuration spells it."""
+    parts = compute_three_digests(definition)
+    return {"structure": parts.structure, "description": parts.description, "annotations": parts.annotations}
+
+
+def read_pin(tool: str, raw: Any) -> ToolDigest | None:
+    """The pin *raw* declares, in either form, or None for one the gateway cannot read."""
+    try:
+        return _read_pin(tool, raw, None)
+    except ValueError:
+        return None
 
 
 def is_group(spec: Any) -> bool:
@@ -100,8 +128,7 @@ def skipped_tools(mcp_server: McpServer) -> dict[str, str]:
 def digest_tools(mcp_server: McpServer) -> dict[str, str]:
     """Digest every tool of `tool_definitions`, as `{tool: sha256}`.
 
-    Shared with the `init` smoke test, so a pin written during setup and a pin
-    written by `mcp-hangar pin` cannot come from two canonicalizations.
+    What a single-digest pin is compared with; `three_digest_pin` makes a new one.
     """
     return {tool: compute_tool_digest(definition).sha256 for tool, definition in tool_definitions(mcp_server).items()}
 
@@ -288,7 +315,7 @@ def _observe_one(mcp_server_id: str, spec: dict[str, Any], timeout_s: float) -> 
                 pass
 
 
-def configured_pins(config: dict[str, Any]) -> dict[str, dict[str, str]]:
+def configured_pins(config: dict[str, Any]) -> dict[str, dict[str, Any]]:
     """The all-tenants pins already written in the configuration document.
 
     Per-tenant pins under `tenant_overrides` are deliberately not read: this
@@ -296,7 +323,7 @@ def configured_pins(config: dict[str, Any]) -> dict[str, dict[str, str]]:
     every caller (#902). A deployment pinning per tenant is answering a different
     question than "does this file still describe what the server serves".
     """
-    pins: dict[str, dict[str, str]] = {}
+    pins: dict[str, dict[str, Any]] = {}
     for server_id, spec in (config.get("mcp_servers") or {}).items():
         if not isinstance(spec, dict):
             continue
@@ -305,7 +332,7 @@ def configured_pins(config: dict[str, Any]) -> dict[str, dict[str, str]]:
             continue
         configured = projection.get("pins")
         if isinstance(configured, dict):
-            pins[str(server_id)] = {str(tool): str(digest) for tool, digest in configured.items()}
+            pins[str(server_id)] = {str(tool): raw for tool, raw in configured.items()}
     return pins
 
 
@@ -322,6 +349,23 @@ def configured_upstreams(config: dict[str, Any]) -> dict[str, str]:
         if isinstance(upstream, str) and upstream:
             bound[str(server_id)] = upstream
     return bound
+
+
+UNREADABLE = "(not a readable pin)"  # what `Drift.expected` says of a pin the gateway cannot read
+
+
+def _pin_drift(scope: str, tool: str, raw: Any, served: Any, member: str | None = None) -> list[Drift]:
+    """How *raw* disagrees with the definition *served*, compared in the pin's own form; None is not served."""
+    pin = read_pin(tool, raw)
+    expected = pin.sha256 if pin else UNREADABLE
+    if served is None:
+        return [Drift(scope, tool, expected, None)]
+    observed = compute_digest_as(pin.form if pin else PinForm.LEGACY, served)
+    if observed == expected:
+        return []
+    parts = pin.parts if pin else None
+    changed = tuple(name for name, sha in three_digest_pin(served).items() if getattr(parts, name, sha) != sha)
+    return [Drift(scope, tool, expected, observed, member=member, changed=changed)]
 
 
 def find_drift(config: dict[str, Any], observations: list[Observation]) -> list[Drift]:
@@ -345,9 +389,7 @@ def find_drift(config: dict[str, Any], observations: list[Observation]) -> list[
         for tool, expected in sorted(configured.items()):
             if tool in observation.skipped:
                 continue  # served, but not comparable: reported as skipped, not as gone
-            observed = observation.digests.get(tool)
-            if observed != expected:
-                drift.append(Drift(observation.mcp_server_id, tool, expected, observed))
+            drift.extend(_pin_drift(observation.mcp_server_id, tool, expected, observation.definitions.get(tool)))
     for group_id, member_ids in groups.items():
         drift.extend(_group_drift(config, group_id, member_ids, pins.get(group_id, {}), observations))
     return drift
@@ -357,7 +399,7 @@ def _group_drift(
     config: dict[str, Any],
     group_id: str,
     member_ids: list[str],
-    configured: dict[str, str],
+    configured: dict[str, Any],
     observations: list[Observation],
 ) -> list[Drift]:
     """A group's own pins against each member that answered, as the gateway holds them.
@@ -385,13 +427,153 @@ def _group_drift(
         if bound is not None and member.upstream is not None and bound != member.upstream:
             drift.append(Drift(group_id, UPSTREAM_DRIFT, bound, member.upstream, member=member.mcp_server_id))
     for tool, expected in sorted(configured.items()):
-        serving = [o for o in answered if tool in o.digests]
+        serving = [o for o in answered if tool in o.definitions]
         for member in serving:
-            if member.digests[tool] != expected:
-                drift.append(Drift(group_id, tool, expected, member.digests[tool], member=member.mcp_server_id))
+            drift.extend(_pin_drift(group_id, tool, expected, member.definitions[tool], member.mcp_server_id))
         if not serving and len(answered) == len(members) and not any(tool in o.skipped for o in answered):
-            drift.append(Drift(group_id, tool, expected, None))
+            drift.extend(_pin_drift(group_id, tool, expected, None))
     return drift
+
+
+def approved_from_ledger(config: dict[str, Any]) -> tuple[Any, str | None]:
+    """Read approved texts from the event store *config* names, read-only as `mcp-hangar why` does.
+
+    Returns the ledger, and why it is empty when the store cannot be read here.
+    A change then gets the stricter class (ADR-033 §3).
+    """
+    events: list[Any] = []
+    unavailable: str | None = None
+    try:
+        rows = _read_rows(event_store_path(config), ("ToolPinRecorded",), order="ASC")
+        events = [EventSerializer().deserialize(event_type, data) for event_type, data in rows]
+    except (EventStoreNotReadable, EventSerializationError) as exc:
+        unavailable = str(exc).partition("; pass --db")[0]  # an option of `why`, not of `pin`
+
+    class Ledger:
+        def read_stream(self, stream_id: str) -> list[Any]:
+            return [event for event in events if stream_id_for_event(event) == stream_id]
+
+    return Ledger(), unavailable
+
+
+@dataclass(frozen=True)
+class PinResult:
+    """What `--write` or `--upgrade` did with one pin already in the file (ADR-033 §7)."""
+
+    mcp_server_id: str
+    tool: str
+    #: Why a pin `--write` replaced has no class, or why `--upgrade` left one; None otherwise.
+    note: str | None = None
+    #: The class of the change `--write` approved, for a pin that had three digests.
+    change: PinChange | None = None
+    tenant: str | None = None
+
+
+def find_repins(config: dict[str, Any], observations: list[Observation], ledger: Any) -> list[PinResult]:
+    """Every server pin in the file that `merge_pins` replaces with a different one, or drops."""
+    pins, bound = configured_pins(config), configured_upstreams(config)
+    repins: list[PinResult] = []
+    for observation in observations:
+        server = observation.mcp_server_id
+        for tool, raw in sorted(pins.get(server, {}).items()) if observation.ok else []:
+            if tool in observation.skipped:
+                continue  # it keeps its pin
+            definition, pin = observation.definitions.get(tool), read_pin(tool, raw)
+            note, change = None, None
+            if definition is None:
+                note = "no longer served, so its pin is removed"
+            elif pin is None or pin.parts is None:
+                note = f"the old pin was {'a single digest' if pin else 'not readable'}, so the change has no class"
+            else:
+                text = approved_definition(ledger, server, tool, pin)
+                change = classify_pin_change(
+                    pin.parts,
+                    compute_three_digests(definition),
+                    definition,
+                    approved_description=text.description,
+                    approved_annotations=text.annotations,
+                    pinned_upstream=bound.get(server) if observation.upstream is not None else None,
+                    served_upstream=observation.upstream,
+                )
+            if note or change:
+                repins.append(PinResult(server, tool, note, change))
+    return repins
+
+
+def describe_change(change: PinChange) -> str:
+    """The class and its reason on one line. Text the upstream wrote is quoted and escaped as JSON."""
+    line = f"{change.change.value}: {change.cause.value.replace('_', ' ')}"
+    if change.subject is not None:
+        line += f" in {json.dumps(change.subject)}"
+    if change.cue is not None:
+        line += f", {change.cue} {json.dumps(change.evidence)}"
+    if change.old is not None or change.new is not None:
+        old, new = (json.dumps(value) if value is not None else "(absent)" for value in (change.old, change.new))
+        line += f", {old} -> {new}"
+    return line
+
+
+def upgrade_pins(config: dict[str, Any], observations: list[Observation]) -> tuple[dict[str, Any], list[PinResult]]:
+    """*config* with each single-digest pin converted that says all a three-digest one would (ADR-033 §7).
+
+    Server, group and tenant pins alike. A group's pin must hold for every member.
+    A scope is left out of the result when not every server behind it was asked.
+    """
+    by_id = {o.mcp_server_id: o for o in observations}
+    groups, bound = group_members(config), configured_upstreams(config)
+    done: list[PinResult] = []
+
+    def converted(scope: str, block: dict[str, Any], tenant: str | None) -> dict[str, Any]:
+        if not isinstance(block.get("pins"), dict):
+            return block
+        pins = dict(block["pins"])
+        for tool, raw in block["pins"].items():
+            pin = read_pin(str(tool), raw)
+            if pin is not None and pin.parts is not None:
+                continue
+            sources = [by_id[name] for name in groups.get(scope, [scope])]
+            left = _why_not_upgraded(str(tool), pin, sources, bound.get(scope))
+            if left is None:
+                pins[tool] = next(o.pins[str(tool)] for o in sources if str(tool) in o.definitions)
+            done.append(PinResult(scope, str(tool), left, tenant=tenant))
+        return {**block, "pins": pins}
+
+    servers = dict(config.get("mcp_servers") or {})
+    for scope, spec in servers.items():
+        projection = spec.get("tool_projection") if isinstance(spec, dict) else None
+        if not isinstance(projection, dict) or any(name not in by_id for name in groups.get(scope, [scope])):
+            continue
+        projection = dict(converted(scope, projection, None))
+        if isinstance(tenants := projection.get("tenant_overrides"), dict):
+            projection["tenant_overrides"] = {
+                tenant: converted(scope, block, str(tenant)) if isinstance(block, dict) else block
+                for tenant, block in tenants.items()
+            }
+        servers[scope] = {**spec, "tool_projection": projection}
+    return {**config, "mcp_servers": servers}, done
+
+
+def _why_not_upgraded(tool: str, pin: ToolDigest | None, sources: list[Observation], bound: str | None) -> str | None:
+    """Why the single-digest *pin* cannot be converted without approving something new, or None when it can."""
+    if pin is None:
+        return "it is not a readable pin"
+    if unasked := [o.mcp_server_id for o in sources if not o.ok]:
+        return f"{', '.join(unasked)} could not be asked"
+    if any(tool in o.skipped for o in sources):
+        return "its definition cannot be served"
+    serving = [o for o in sources if tool in o.definitions]
+    if not serving:
+        return "the tool is no longer served"
+    if bound is not None and any(o.upstream is not None and o.upstream != bound for o in serving):
+        return "it is served from another upstream than the pin names"
+    definitions = [o.definitions[tool] for o in serving]
+    if any(compute_tool_digest(definition).sha256 != pin.sha256 for definition in definitions):
+        return "the served definition no longer matches it"
+    if any(definition.get("outputSchema") == {} for definition in definitions):
+        return "the tool serves outputSchema {}, which a single digest does not tell from none"
+    if any(definition.get("annotations") for definition in definitions):
+        return "the tool serves annotations, which a single digest never covered"
+    return None
 
 
 def merge_pins(
@@ -422,7 +604,7 @@ def merge_pins(
         projection = dict(spec.get("tool_projection") or {})
         previous = projection.get("pins")
         kept = {t: pin for t, pin in previous.items() if t in observation.skipped} if isinstance(previous, dict) else {}
-        projection["pins"] = {**kept, **observation.digests}
+        projection["pins"] = {**kept, **observation.pins}
         if observation.upstream is not None:
             # Binds the pins to where they were read from: they stop holding for a
             # server of the same name that points somewhere else (#1802).

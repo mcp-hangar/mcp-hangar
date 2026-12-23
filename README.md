@@ -123,12 +123,11 @@ CI runs this quickstart every day on a clean GitHub-hosted Linux runner, with
 two servers of its own in `.mcp.json`. From `curl` to the withheld `echo` it
 takes about 40 seconds; the client restarts are yours to add.
 
-A pin covers the tool's `name`, `description`, `inputSchema` and
+A pin covers the tool's `name`, `description`, `inputSchema`, `annotations` and
 `outputSchema`. A tool under a pin in `block` mode is served with those fields
-only: its `title`, `annotations`, `execution`, `icons` and `_meta` are not part
-of the digest, so they are not passed on, and a client falls back to the tool's
-name and the spec's cautious defaults (`readOnlyHint: false`,
-`destructiveHint: true`).
+only: its `title`, `execution`, `icons` and `_meta` are not passed on. A pin of
+one digest, as older releases wrote, leaves out `annotations` too;
+`mcp-hangar pin --upgrade` converts it where that approves nothing new.
 
 `mcp-hangar pin --check` prints both digests and exits 1, so it belongs in CI or
 a pre-commit hook — there is one to copy at the end of

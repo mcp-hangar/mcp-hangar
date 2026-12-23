@@ -755,7 +755,7 @@ def init_command(  # noqa: C901 -- baseline CC=49; split before extending
 
     # Step 6: Smoke test the servers, and pin what they serve while they are up
     smoke_test_status = "skipped"
-    pins: dict[str, dict[str, str]] = {}
+    pins: dict[str, dict[str, dict[str, str]]] = {}
     mcp_servers_to_test = final_mcp_servers if merged_mcp_servers else selected_mcp_servers
     if mcp_servers_to_test and not skip_test:
         console.print("\n[bold]Step 6:[/bold] Testing MCP servers...")
