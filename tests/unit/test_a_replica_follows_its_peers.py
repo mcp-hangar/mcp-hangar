@@ -170,13 +170,13 @@ class TestItKeepsGoing:
         class _FailingBus(EventBus):
             pass
 
-        bus.deliver_tailed = lambda event: (_ for _ in ()).throw(RuntimeError("boom"))  # type: ignore[method-assign]
+        bus.deliver_tailed = lambda event, origin=None: (_ for _ in ()).throw(RuntimeError("boom"))  # type: ignore[method-assign]
         tailer = EventTailer(shared_log, bus, "gateway-b")
         shared_log.append("mcp_server:a", [_produced_by("gateway-a")], expected_version=-1)
 
         tailer.tick()
 
-        bus.deliver_tailed = delivered.append  # type: ignore[method-assign]
+        bus.deliver_tailed = lambda event, origin=None: delivered.append(event)  # type: ignore[method-assign]
         shared_log.append("mcp_server:b", [_produced_by("gateway-a")], expected_version=-1)
         tailer.tick()
 
@@ -187,11 +187,11 @@ class TestItKeepsGoing:
         tailer = EventTailer(shared_log, bus, "gateway-b", interval_s=0.01)
         calls: list[int] = []
 
-        def read_since(cursor, limit=500):
+        def read_tail(cursor, limit=500):
             calls.append(1)
             raise RuntimeError("the database went away")
 
-        tailer._store = type("_S", (), {"read_since": staticmethod(read_since)})()
+        tailer._store = type("_S", (), {"read_tail": staticmethod(read_tail)})()
 
         tailer.start()
         try:

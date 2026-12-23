@@ -8,10 +8,17 @@ from collections.abc import Iterator
 from dataclasses import dataclass, field
 from typing import Any, ClassVar
 
-from mcp_hangar.domain.contracts.event_store import AppendResult, ConcurrencyError, IEventStore
+from mcp_hangar.domain.contracts.event_store import (
+    AppendResult,
+    ConcurrencyError,
+    IEventStore,
+    TailCursor,
+    TailedEvent,
+)
 from mcp_hangar.domain.events import DomainEvent
 from mcp_hangar.domain.exceptions import CompactionError
 from mcp_hangar.logging_config import get_logger
+from mcp_hangar.observability.tracing import current_traceparent
 
 logger = get_logger(__name__)
 
@@ -24,6 +31,8 @@ class StoredEvent:
     stream_id: str
     stream_version: int
     event: DomainEvent
+    #: The `traceparent` it was appended under, as the durable stores keep in `metadata`.
+    origin: str | None = None
 
 
 @dataclass
@@ -82,6 +91,7 @@ class InMemoryEventStore(IEventStore):
 
     def _append(self, stream_id: str, events: list[DomainEvent], expected_version: int | None) -> AppendResult:
         """Check the version unless it is None, then append, under the lock every writer takes."""
+        origin = current_traceparent()
         with self._lock:
             # Get or create stream
             stream = self._streams.get(stream_id)
@@ -105,6 +115,7 @@ class InMemoryEventStore(IEventStore):
                     stream_id=stream_id,
                     stream_version=stream.version,
                     event=event,
+                    origin=origin,
                 )
                 stream.events.append(stored)
                 self._all_events.append(stored)
@@ -156,6 +167,14 @@ class InMemoryEventStore(IEventStore):
 
         for stored in events:
             yield stored.global_position, stored.stream_id, stored.event
+
+    def read_tail(self, cursor: TailCursor, limit: int = 1000) -> tuple[list[TailedEvent], TailCursor]:
+        """What the inherited `read_since` returns, with the origin of each event."""
+        position = int(cursor.token) if cursor.token else 0
+        with self._lock:
+            rows = [e for e in self._all_events if e.global_position > position][:limit]
+        batch = [TailedEvent(row.stream_id, row.event, row.origin) for row in rows]
+        return batch, TailCursor(str(rows[-1].global_position if rows else position))
 
     def get_stream_version(self, stream_id: str) -> int:
         """Get current stream version."""

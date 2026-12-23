@@ -49,12 +49,20 @@ from collections.abc import Iterator
 from datetime import UTC, datetime
 from typing import Any
 
-from mcp_hangar.domain.contracts.event_store import AppendResult, ConcurrencyError, IEventStore, TailCursor
+from mcp_hangar.domain.contracts.event_store import (
+    AppendResult,
+    ConcurrencyError,
+    IEventStore,
+    TailCursor,
+    TailedEvent,
+)
 from mcp_hangar.domain.events import DomainEvent
 from mcp_hangar.domain.exceptions import CompactionError
 from mcp_hangar.infrastructure.persistence.database_common import IConnectionFactory, postgres_ddl
+from mcp_hangar.infrastructure.persistence.event_origin import origin_metadata, origin_traceparent
 from mcp_hangar.infrastructure.persistence.event_serializer import EventSerializer
 from mcp_hangar.logging_config import get_logger
+from mcp_hangar.observability.tracing import current_traceparent
 
 logger = get_logger(__name__)
 
@@ -365,17 +373,18 @@ class PostgresEventStore(IEventStore):
         Returns:
             The `global_position` each row was given, in the order of `events`.
         """
+        origin = current_traceparent()
         positions: list[int] = []
         for offset, event in enumerate(events, start=1):
             event_type, data = self._serializer.serialize(event)
             cur.execute(
                 f"""
                 INSERT INTO {self._events_table}
-                (stream_id, stream_version, event_type, data, created_at)
-                VALUES (%s, %s, %s, %s, %s)
+                (stream_id, stream_version, event_type, data, metadata, created_at)
+                VALUES (%s, %s, %s, %s, %s, %s)
                 RETURNING global_position
                 """,
-                (stream_id, after_version + offset, event_type, data, timestamp),
+                (stream_id, after_version + offset, event_type, data, origin_metadata(origin, event), timestamp),
             )
             positions.append(int(cur.fetchone()[0]))
         return tuple(positions)
@@ -522,13 +531,23 @@ class PostgresEventStore(IEventStore):
         flat against ~6600 for the sequence at sixteen, with p99 latency going
         from 5ms to 49ms. The `xact_id` column costs nothing measurable.
         """
+        batch, resume = self.read_tail(cursor, limit)
+        return [(stream_id, event) for stream_id, event, _origin in batch], resume
+
+    def read_tail(
+        self,
+        cursor: TailCursor,
+        limit: int = 1000,
+    ) -> tuple[list[TailedEvent], TailCursor]:
+        """What `read_since` describes, with the origin stored in each row's `metadata`."""
         from_xid, from_position = self._split(cursor)
 
         with self._connections.get_connection() as conn, conn.cursor() as cur:
             horizon = self._horizon(cur)
             cur.execute(
                 f"""
-                SELECT COALESCE(xact_id, {_OLDEST}) AS xid, global_position, stream_id, event_type, data
+                SELECT COALESCE(xact_id, {_OLDEST}) AS xid, global_position, stream_id, event_type, data,
+                       metadata
                 FROM {self._events_table}
                 WHERE (COALESCE(xact_id, {_OLDEST}), global_position) > (%s::xid8, %s)
                   AND COALESCE(xact_id, {_OLDEST}) < %s::xid8
@@ -545,8 +564,12 @@ class PostgresEventStore(IEventStore):
             conn.commit()
 
         batch = [
-            (stream_id, self._serializer.deserialize(event_type, self._as_json_text(data)))
-            for _xid, _position, stream_id, event_type, data in rows
+            TailedEvent(
+                stream_id,
+                self._serializer.deserialize(event_type, self._as_json_text(data)),
+                origin_traceparent(metadata),
+            )
+            for _xid, _position, stream_id, event_type, data, metadata in rows
         ]
 
         if len(rows) == limit:

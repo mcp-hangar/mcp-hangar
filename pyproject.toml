@@ -43,13 +43,13 @@ dependencies = [
     # The v1 line on `main` solves the same class of problem with `>=1.28.1,<2`
     # (#561): both branches must be unable to follow the SDK somewhere their
     # code does not run. Do not widen either to match the other.
-    "mcp==2.3.0",
-    "mcp-types==2.3.0",  # v2 split protocol-types dist (imported directly as mcp_types); paired with mcp
+    "mcp==2.4.0",
+    "mcp-types==2.4.0",  # v2 split protocol-types dist (imported directly as mcp_types); paired with mcp
     "structlog>=24.0.0",
-    # Mirrors the floor `mcp==2.3.0` declares; we inherit it rather than choose it.
+    # Mirrors the floor `mcp==2.4.0` declares (`>=2.14.0` on Python >= 3.15); we inherit it rather than choose it.
     # Declared at the same value so the metadata cannot claim an install that the
     # resolver can never produce (see scripts/check_dependency_floors.py).
-    "pydantic>=2.12.0",
+    "pydantic>=2.14.0",
     # Capped below 1.0: httpx 1.0 drops `httpx.AsyncClient`, which this code
     # uses everywhere. Unbounded, `pip install --pre mcp-hangar` -- the install
     # the v2-preview docs recommend -- resolves httpx to 1.0.dev3 and the

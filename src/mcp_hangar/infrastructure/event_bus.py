@@ -19,7 +19,12 @@ from mcp_hangar.lock_hierarchy import LockLevel, TrackedLock
 from mcp_hangar.logging_config import get_logger
 from mcp_hangar.metrics import record_error
 from mcp_hangar.observability.conventions import EventDelivery
-from mcp_hangar.observability.tracing import get_tracer, record_event_handled, record_handled_failure
+from mcp_hangar.observability.tracing import (
+    get_tracer,
+    new_trace_linked_to,
+    record_event_handled,
+    record_handled_failure,
+)
 from mcp_hangar.stream_ids import stream_id_for, stream_id_for_event
 
 logger = get_logger(__name__)
@@ -375,7 +380,7 @@ class EventBus(IEventBus):
             )
         self._deliver(event)
 
-    def deliver_tailed(self, event: DomainEvent) -> None:
+    def deliver_tailed(self, event: DomainEvent, origin: str | None = None) -> None:
         """Hand an event this instance did **not** produce to its projections.
 
         The entry point for the tailer. Only `PROJECTION` handlers run: an
@@ -389,10 +394,13 @@ class EventBus(IEventBus):
 
         Args:
             event: An event read from the shared log, produced elsewhere.
+            origin: The `traceparent` stored with it, if any. The delivery span
+                links to it and is never its child: the cause is on another
+                instance (ADR-029 s2). It has no other effect.
         """
-        self._deliver(event, mode=EventDelivery.TAILED)
+        self._deliver(event, mode=EventDelivery.TAILED, origin=origin)
 
-    def _deliver(self, event: DomainEvent, *, mode: str = EventDelivery.LIVE) -> None:
+    def _deliver(self, event: DomainEvent, *, mode: str = EventDelivery.LIVE, origin: str | None = None) -> None:
         """Hand an event to its handlers. No persistence, no stream.
 
         Split out of `publish` so that `publish_to_stream` can deliver without
@@ -406,6 +414,7 @@ class EventBus(IEventBus):
             mode: How the event reached this bus (`EventDelivery.LIVE`,
                 `TAILED` or `RECOVERED`). A tailed event was read from the
                 shared log rather than produced here and reaches projections only.
+            origin: For a tailed event, the `traceparent` its span links to.
         """
         event_type_name = event.__class__.__name__
         tailed = mode == EventDelivery.TAILED
@@ -414,7 +423,9 @@ class EventBus(IEventBus):
         handlers = [(handler, kind) for handler, kind in resolved if not tailed or kind is HandlerKind.PROJECTION]
 
         tracer = get_tracer(__name__)
-        with tracer.start_as_current_span(f"event.publish.{event_type_name}") as evt_span:
+        # A tailed event starts its own trace, whatever this thread has open.
+        trace_start = new_trace_linked_to(origin) if tailed else {}
+        with tracer.start_as_current_span(f"event.publish.{event_type_name}", **trace_start) as evt_span:
             evt_span.set_attribute("event.type", event_type_name)
             evt_span.set_attribute("event.handlers_count", len(handlers))
             # Bounded: an id and a minted instance name, never the payload.
