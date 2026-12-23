@@ -20,8 +20,12 @@ Description screen (#1803): a pin vouches for the definition it was taken
 from, so a description poisoned from the start would become the baseline. Each
 tool that has no pin yet is screened before it is pinned, and the ones whose
 description reads like an instruction to the agent are printed as `flagged`
-with each cue and the text that matched (`"flagged"` under `--json`). The
-screen does not change the exit code.
+with each cue and the text that matched (`"flagged"` under `--json`). `--write`
+pins such a tool and adds it to its server's `tool_projection.withdrawn`, so it
+is withheld from every caller until the operator removes it there (#2339), and
+prints it as `withheld` (`"withheld"` under `--json`). A tool that has a pin is
+not screened, so one the operator released stays released on the next `--write`.
+The screen does not change the exit code.
 
 A tool whose definition the gateway cannot serve (#2404) is skipped alone: it
 is printed as `skipped` with the error type, never its definition (`"skipped"`
@@ -62,12 +66,14 @@ import yaml
 from rich.console import Console
 from rich.markup import escape
 
+from ....domain.exceptions import ConfigurationError
 from ..config_path import DEFAULT_RULE_HELP, resolve_config_path
 from ..services.pinning import (
     Flagged,
     Observation,
     describe_cues,
     describe_skipped,
+    describe_withheld,
     find_drift,
     merge_pins,
     observe_digests,
@@ -145,6 +151,9 @@ def pin_command(
     except KeyError as exc:
         err_console.print(f"[red]No such MCP server in {path}:[/red] {exc.args[0]}")
         raise typer.Exit(2) from exc
+    except ConfigurationError as exc:
+        err_console.print(f"[red]Hangar refuses {path}:[/red] {escape(exc.message)}")
+        raise typer.Exit(2) from exc
 
     if not observations:
         err_console.print(f"[yellow]{path} configures no MCP servers, so there is nothing to pin.[/yellow]")
@@ -183,12 +192,16 @@ def _flagged_json(flagged: Flagged) -> dict[str, dict[str, list[dict[str, str]]]
     }
 
 
-def _print_flagged(flagged: Flagged) -> None:
-    """Name each tool whose description the screen flagged (#1803). Never trimmed by --quiet: it is the answer."""
+def _print_flagged(flagged: Flagged, *, withheld: bool) -> None:
+    """Name each flagged tool (#1803) and what `--write` does with it (#2339). Never trimmed by --quiet."""
     for server, tools in sorted(flagged.items()):
         for tool, cues in tools.items():
             line = f"{server}.{tool} at first pin -- {describe_cues(cues)}"
             console.print(f"[yellow]flagged[/yellow] {escape(line)}")
+            if withheld:
+                console.print(f"[yellow]withheld[/yellow] {escape(describe_withheld(server, tool))}")
+    if flagged and not withheld:
+        console.print("[dim]--write also withholds a flagged tool, under tool_projection.withdrawn[/dim]")
 
 
 def _print_skipped(observations: list[Observation]) -> None:
@@ -223,7 +236,7 @@ def _report_digests(
     else:
         if digests:
             console.print(yaml.safe_dump(digests, default_flow_style=False, sort_keys=True).rstrip())
-        _print_flagged(flagged)
+        _print_flagged(flagged, withheld=False)
         _print_skipped(observations)
         for observation in failed:
             console.print(f"[red]{observation.mcp_server_id}: {observation.error}[/red]")
@@ -241,7 +254,7 @@ def _report_write(
     as_json: bool,
     quiet: bool,
 ) -> None:
-    merged = merge_pins(document, observations)
+    merged = merge_pins(document, observations, flagged)
     backup = write_config_with_pins(path, merged)
     # Only what `merge_pins` wrote: a member defined inline in a group was asked, not pinned.
     declared = document.get("mcp_servers") or {}
@@ -254,6 +267,7 @@ def _report_write(
                 {
                     "written": written,
                     "flagged": _flagged_json(flagged),
+                    "withheld": {server: list(tools) for server, tools in flagged.items()},
                     "backup": str(backup),
                     "skipped": skipped_json(observations),
                     "unreachable": {o.mcp_server_id: o.error for o in failed},
@@ -264,7 +278,7 @@ def _report_write(
         if not quiet:
             for server_id, count in sorted(written.items()):
                 console.print(f"[green]pinned[/green] {server_id}: {count} tool(s)")
-        _print_flagged(flagged)
+        _print_flagged(flagged, withheld=True)
         _print_skipped(observations)
         for observation in failed:
             console.print(f"[red]{observation.mcp_server_id}: {observation.error} -- pins left as they were[/red]")

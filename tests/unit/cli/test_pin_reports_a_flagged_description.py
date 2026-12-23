@@ -87,7 +87,7 @@ def test_write_pins_the_tool_and_names_it(tmp_path):
 
     assert result.exit_code == 0, result.output
     assert "echo" in json.loads(result.stdout)["flagged"]["demo"]
-    # Flagged, not withheld: the pin still guards every later change of it.
+    # Withheld as well (#2339), and still pinned: the pin guards every later change of it.
     assert yaml.safe_load(config.read_text())["mcp_servers"]["demo"]["tool_projection"]["pins"]["echo"] == SERVED
 
 
