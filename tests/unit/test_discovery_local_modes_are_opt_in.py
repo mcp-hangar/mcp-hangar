@@ -22,7 +22,7 @@ import pytest
 
 from mcp_hangar.domain.exceptions import ValidationError
 from mcp_hangar.infrastructure.discovery.registry import create_source
-from mcp_hangar.infrastructure.launchers.container import ContainerLauncher
+from mcp_hangar.infrastructure.launchers.container import ContainerConfig, ContainerLauncher
 from mcp_hangar.server.bootstrap import discovery as bootstrap_discovery
 
 
@@ -153,6 +153,9 @@ class TestDocker:
             "/srv/mcpx:/x",
             "relative:/x",
             "/srv/mcp/ok:/ok,/etc/ssh/x:/x",
+            "/srv/mcp/$NAME:/x",
+            "/srv/mcp/${NAME}/data:/x:ro",
+            "/srv/mcp/ok:/ok,/srv/mcp/$NAME:/x",
         ],
     )
     def test_label_volumes_outside_the_allowed_paths_are_refused(self, volume):
@@ -166,6 +169,14 @@ class TestDocker:
         found = source._parse_container(_container("container", **{"mcp.hangar.volumes": "/srv/mcp/a:/data:rw"}))
 
         assert found.connection_info["volumes"] == ["/srv/mcp/a:/data:rw"]
+
+    def test_only_the_host_path_of_a_label_volume_has_to_be_literal(self):
+        """The launcher expands the host path alone, so a `$` in the container path stays as written."""
+        source = create_source("docker", {"allowed_mount_paths": ["/srv/mcp"]})
+
+        found = source._parse_container(_container("container", **{"mcp.hangar.volumes": "/srv/mcp/a:/$data"}))
+
+        assert found.connection_info["volumes"] == ["/srv/mcp/a:/$data"]
 
 
 class TestRegistration:
@@ -199,6 +210,16 @@ class TestTheSharedVolumeCheck:
 
     def test_an_ordinary_mount_is_still_accepted(self):
         _launcher()._validate_volume("/srv/data:/data:rw")
+
+    def test_a_declared_volume_still_expands_variables(self, monkeypatch):
+        """`config.yaml` is the operator's; only a label has to be literal (#2461)."""
+        monkeypatch.setenv("DATA_ROOT", "/srv/data")
+        launcher = _launcher()
+        launcher._runtime = "docker"
+
+        command = launcher._build_command(ContainerConfig(image="some/image:1", volumes=["$DATA_ROOT/a:/data:ro"]))
+
+        assert "/srv/data/a:/data:ro" in command
 
     @pytest.mark.parametrize("volume", ["/var/data/:/data", "/etc/ssl/:/etc/ssl:ro", "/var//data:/d"])
     def test_a_declared_mount_that_started_before_still_starts(self, volume):

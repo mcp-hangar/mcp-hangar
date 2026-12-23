@@ -21,7 +21,7 @@ Label Reference:
     mcp.hangar.volumes: "/data:/data"    # Optional - additional volumes
     mcp.hangar.read-only: "false"        # Optional - opt out of the read-only root (default: true)
 
-A ``mcp.hangar.volumes`` label is honoured only for host paths under the
+A ``mcp.hangar.volumes`` label is honoured only for literal host paths under the
 source's ``allowed_mount_paths``; a label is not the operator.
 """
 
@@ -543,18 +543,21 @@ class DockerDiscoverySource(DiscoverySource):
             mcp_server_name=name,
             volumes=volumes,
             detail="a label asked Hangar to mount host paths outside this source's `allowed_mount_paths`",
-            hint="list the host directories in `allowed_mount_paths` on this docker source to allow them",
+            hint="list the host directories in `allowed_mount_paths` on this docker source to allow them; "
+            "a label path is literal, so one with a `$` is never allowed",
         )
 
     def _label_volume_allowed(self, volume: str) -> bool:
         """Whether a label-supplied mount stays inside an operator-allowed directory.
 
-        No `~` or variable expansion: a label is not the operator. Runtime
+        No `~` or variable expansion: a label is not the operator. The launcher
+        expands variables in every host path it mounts, so a path with a `$` is
+        refused here rather than checked as written (#2461). Runtime
         sockets are refused even inside an allowed directory, since mounting
         one hands the container the daemon.
         """
         host_path = volume.split(":", 1)[0]
-        if not os.path.isabs(host_path):
+        if not os.path.isabs(host_path) or "$" in host_path:
             return False
         host_path = os.path.normpath(host_path)
         if host_path == "/" or host_path.endswith(".sock"):
