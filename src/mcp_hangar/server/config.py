@@ -33,6 +33,7 @@ from ..domain.value_objects.mcp_server import RESERVED_MCP_SERVER_IDS, reserved_
 from ..domain.value_objects.peer_identity import PeerIdentity, max_connection_age
 from ..domain.value_objects.tool_digest import (
     UNREADABLE_PIN_SHA256,
+    DescriptionChanges,
     DigestEnforcement,
     DigestParts,
     ToolDigest,
@@ -1530,6 +1531,29 @@ def flat_tool_names(scope_id: str, flat: Any) -> frozenset[str]:
     return frozenset(flat)
 
 
+def _register_description_changes(tp_registry: Any, scope_id: str, block: dict[str, Any], tenants: Any) -> None:
+    """Register whether *scope_id* serves a plain description change under ``block`` (ADR-033 §4).
+
+    A tenant only tightens: its own ``record`` under a scope that refuses changes nothing.
+
+    Raises:
+        ConfigurationError: A value is neither ``refuse`` nor ``record``.
+    """
+    blocks = {None: block, **{tenant: spec for tenant, spec in tenants.items() if isinstance(spec, dict)}}
+    for tenant, spec in blocks.items():
+        value = spec.get("description_changes")
+        if value is not None and value not in list(DescriptionChanges):
+            where = "" if tenant is None else f"tenant_overrides.{tenant}."
+            raise ConfigurationError(
+                f"Invalid tool_projection.{where}description_changes for '{scope_id}': "
+                f"expected 'refuse' or 'record', got {value!r}"
+            )
+    if block.get("description_changes") == DescriptionChanges.RECORD:
+        tp_registry.record_description_changes(
+            scope_id, [t for t, spec in blocks.items() if spec.get("description_changes") == DescriptionChanges.REFUSE]
+        )
+
+
 def _register_tool_projection_block(scope_id: str, tool_projection_config: Any) -> None:
     """Apply one ``tool_projection:`` block, whatever scope declared it (#1038).
 
@@ -1612,6 +1636,7 @@ def _register_tool_projection_block(scope_id: str, tool_projection_config: Any) 
             f"Invalid tool_projection.tenant_overrides for '{scope_id}': expected a mapping of tenant to "
             f"overrides, got {type(tenant_overrides_config).__name__}"
         )
+    _register_description_changes(tp_registry, scope_id, tool_projection_config, tenant_overrides_config)
     if tenant_overrides_config:
         for tenant_id_key, tenant_spec in tenant_overrides_config.items():
             if tenant_spec is None:

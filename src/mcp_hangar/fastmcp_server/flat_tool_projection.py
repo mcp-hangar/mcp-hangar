@@ -383,13 +383,7 @@ def _governed_map_now(
         # withheld until it is re-pinned, so the drifted description never
         # reaches the model (#1776). Not routed either, so a call reads `-32601`
         # like any name this caller cannot call (#905).
-        if registry.drifted_pin(
-            tool_name,
-            resolved.digest.sha256,
-            tenant_id,
-            _withdrawal_scopes(mcp_server),
-            three_digest=resolved.three_digest,
-        ):
+        if registry.drifted_pin(resolved, tenant_id, _withdrawal_scopes(mcp_server)):
             continue
 
         # Shown == callable, and a conforming client drops this one on arrival
@@ -485,7 +479,7 @@ def _build_mcp_tool_list(
         if proj is None:
             continue  # Should not happen after _build_flat_map, but be safe.
         scopes = _withdrawal_scopes(mcp_server)
-        if registry.drifted_pin(tool_name, proj.digest.sha256, tenant_id, scopes, three_digest=proj.three_digest):
+        if registry.drifted_pin(proj, tenant_id, scopes):
             continue
 
         # Carry the WHOLE definition, renaming only what the flat surface owns.

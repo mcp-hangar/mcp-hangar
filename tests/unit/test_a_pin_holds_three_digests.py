@@ -344,9 +344,7 @@ class TestEverySurfaceComparesTheFormThePinHas:
         assert ("withheld" in registry.digest_fields(served, named=SERVER)) is blocks
         assert (tool_with_digest(served, SERVER).get("withheld") == WITHHELD_DIGEST_DRIFT) is blocks
         (projection,) = registry.list_for_server(SERVER)
-        drifted = registry.drifted_pin(
-            TOOL, projection.digest.sha256, None, [SERVER], three_digest=projection.three_digest
-        )
+        drifted = registry.drifted_pin(projection, None, [SERVER])
         assert (drifted == (SERVER, pin)) is blocks
 
         bus = Mock()
@@ -367,11 +365,6 @@ class TestEverySurfaceComparesTheFormThePinHas:
             worker.report_drift()
 
         assert bus.publish.call_count == 2
-
-    def test_a_pin_compared_with_the_whole_digest_alone_has_drifted(self, registry: ToolProjectionRegistry) -> None:
-        registry.set_config_pin(SERVER, TOOL, None, _pin(HINTED))
-
-        assert registry.drifted_pin(TOOL, _pin(HINTED).sha256, None, [SERVER]) is not None
 
     def test_annotations_are_served_only_when_every_blocking_pin_covers_them(
         self, registry: ToolProjectionRegistry
@@ -505,7 +498,7 @@ class TestATaskIsReverifiedInTheFormOfItsPin:
         events: list[Any] = []
         store = GovernedTaskStore(event_publisher=events.append)
         self._through_the_gate()
-        assert get_current_tool_pin().form is form
+        assert get_current_tool_pin().pins[0][1].form is form
         task = store.mint_from_upstream(
             {
                 "taskId": self.KEY[1],
@@ -528,12 +521,10 @@ class TestATaskIsReverifiedInTheFormOfItsPin:
     def _through_the_gate() -> None:
         registry = get_tool_projection_registry()
         pin = registry.resolve_pin(SERVER, TOOL, None)
-        pipeline = Mock(gate_note=None)
+        pipeline = Mock(gate_note=None, proj_registry=registry)
+        pipeline.pins.return_value = ((SERVER, pin, registry.pin_policy(SERVER, pin, None)),)
         pipeline.call.mcp_server, pipeline.call.tool = SERVER, TOOL
-        refusal = BatchExecutor()._enforce_digest_pin(
-            pipeline, registry.resolve(SERVER, TOOL), SERVER, pin, registry.pin_policy(SERVER, pin)
-        )
-        assert refusal is None
+        assert BatchExecutor()._enforce_digest_pins(pipeline, registry.resolve(SERVER, TOOL)) is None
 
     @pytest.mark.parametrize("form", list(PinForm))
     def test_an_unchanged_tool_passes(self, registry: ToolProjectionRegistry, form: PinForm) -> None:

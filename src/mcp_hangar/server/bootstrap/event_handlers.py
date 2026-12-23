@@ -86,10 +86,10 @@ def subscribe_tool_projection(event_bus: EventBus, repository: IMcpServerReposit
     which has to be subscribed later.
     """
     from ...application.read_models.tool_projection import set_pin_sources
-    from ..tools.batch.executor import owners_by_member
+    from ..tools.batch.executor import _upstream_of, owners_by_member
 
-    # The class of a change depends on the text the pin approved (ADR-033 §3).
-    set_pin_sources(lambda: event_bus.event_store)
+    # What a pin is judged against on every listing, as on a call (ADR-033 §3).
+    set_pin_sources(lambda server: _upstream_of(repository.get(server)), lambda: event_bus.event_store)
     tool_projection_handler = ToolProjectionPopulationHandler(
         repository=repository,
         event_bus=event_bus,

@@ -7,7 +7,7 @@ task is failed and a ``DigestMismatchInTask`` + ``TaskFailed`` are emitted onto
 the provenance chain (there is no stored result: the ledger relays governance
 metadata only).
 
-The per-tenant tool projection lookup is faked so the "current" schema is
+The tool projection registry is the test's own so the "current" schema is
 deterministic and independent of any discovery state.
 """
 
@@ -20,6 +20,7 @@ from typing import Any
 import pytest
 
 from mcp_hangar._sdk_compat import McpError
+from mcp_hangar.application.read_models.tool_projection import ToolProjectionRegistry
 from mcp_hangar.application.tasks import governed_task_store as gts_module
 from mcp_hangar.application.tasks.governed_task_store import GovernedTaskStore
 from mcp_hangar.application.tasks.tool_pin_context import (
@@ -29,9 +30,11 @@ from mcp_hangar.application.tasks.tool_pin_context import (
 )
 from mcp_hangar.context import identity_context_var
 from mcp_hangar.domain.events import DigestMismatchInTask, TaskFailed
+from mcp_hangar.domain.model.tool_catalog import ToolCatalog
 from mcp_hangar.domain.services.digest_computation import compute_tool_digest
 from mcp_hangar.domain.services.task_ownership import TaskOwner
 from mcp_hangar.domain.value_objects.identity import CallerIdentity, IdentityContext
+from mcp_hangar.domain.value_objects.tool_digest import ToolDigest
 
 _SERVER = "S1"
 _MCP_SERVER = "backend-a"
@@ -48,23 +51,6 @@ _SCHEMA_V2: dict[str, Any] = {
     "description": "Read an item by id (v2 -- schema drifted)",
     "inputSchema": {"type": "object", "properties": {"id": {"type": "integer"}}},
 }
-
-
-class _FakeProjection:
-    def __init__(self, schema: dict[str, Any]) -> None:
-        self.schema = schema
-
-
-class _FakeRegistry:
-    """Minimal stand-in for ToolProjectionRegistry.resolve()."""
-
-    def __init__(self, schema: dict[str, Any] | None) -> None:
-        self._schema = schema
-
-    def resolve(self, mcp_server: str, tool: str, tenant_id: str | None = None) -> _FakeProjection | None:
-        if self._schema is None:
-            return None
-        return _FakeProjection(self._schema)
 
 
 @contextmanager
@@ -88,7 +74,7 @@ def _as(tenant_id: str | None, principal_id: str | None = None) -> Iterator[None
 
 @contextmanager
 def _current_tool(pinned_digest: str) -> Iterator[None]:
-    set_current_tool_pin(CurrentToolPin(mcp_server=_MCP_SERVER, tool_name=_TOOL, pinned_digest=pinned_digest))
+    set_current_tool_pin(CurrentToolPin(_MCP_SERVER, _TOOL, ((_MCP_SERVER, ToolDigest(_TOOL, pinned_digest)),)))
     try:
         yield
     finally:
@@ -133,7 +119,12 @@ def fake_registry(monkeypatch: pytest.MonkeyPatch):
     """Patch the projection lookup used by digest re-verification; returns a setter."""
 
     def _install(schema: dict[str, Any] | None) -> None:
-        monkeypatch.setattr(gts_module, "get_tool_projection_registry", lambda: _FakeRegistry(schema))
+        registry = ToolProjectionRegistry()
+        if schema is not None:
+            catalogue = ToolCatalog()
+            catalogue.update_from_list([schema])
+            registry.build_from_tools(_MCP_SERVER, catalogue.list_tools())
+        monkeypatch.setattr(gts_module, "get_tool_projection_registry", lambda: registry)
 
     return _install
 

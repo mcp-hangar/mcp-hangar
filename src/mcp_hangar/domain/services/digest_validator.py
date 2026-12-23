@@ -15,6 +15,7 @@ from mcp_hangar.domain.services.digest_computation import compute_digest_as, com
 from mcp_hangar.domain.services.pin_change import PinChange, PinChangeCause, PinChangeClass, classify_pin_change
 from mcp_hangar.domain.value_objects.tool_digest import (
     UNREADABLE_PIN_SHA256,
+    DescriptionChanges,
     DigestEnforcement,
     DigestPolicy,
     DigestUnknownPolicy,
@@ -36,10 +37,10 @@ class ApprovedText(Protocol):
 
 @dataclass(frozen=True)
 class PinVerdict:
-    """A served definition that differs from its pin: the class, and whether it is refused (ADR-033 §3).
+    """A served definition that differs from its pin: the class, and whether it is refused (ADR-033 §4).
 
     Attributes:
-        refused: Whether the call is refused.
+        refused: Whether the call is refused and the tool withheld.
         change: The class and its reason, or None for a pin that cannot be classified.
         detail: The same for the mismatch event, with the three digests of each side. It
             holds text the upstream wrote: for operator surfaces only.
@@ -59,10 +60,10 @@ def judge_pin(
     upstream: str | None,
     approved: Callable[[], ApprovedText] | None = None,
 ) -> PinVerdict | None:
-    """The class of a definition that differs from *pin*; None when it matches.
+    """The one decision every surface that compares a pin asks; None when the definition matches.
 
     Args:
-        policy: The mode of the scope that holds *pin*.
+        policy: The mode and ``description_changes`` of the scope that holds *pin*.
         observed: The digest of *definition* in the form of *pin*.
         upstream: The identity of the upstream that serves *definition*.
         approved: Reads what *pin* approved. Called only when the class depends on it.
@@ -88,8 +89,13 @@ def judge_pin(
         )
     elif moved:
         change = PinChange(PinChangeClass.UPSTREAM, PinChangeCause.UPSTREAM_MOVED, old=pin.upstream, new=upstream)
+    served_anyway = (
+        policy.description_changes is DescriptionChanges.RECORD
+        and change is not None
+        and change.change is PinChangeClass.DESCRIPTION_PLAIN
+    )
     return PinVerdict(
-        refused=policy.enforcement is DigestEnforcement.BLOCK,
+        refused=policy.enforcement is DigestEnforcement.BLOCK and not served_anyway,
         change=change,
         detail={**_reason(pin, change), **digests},
     )

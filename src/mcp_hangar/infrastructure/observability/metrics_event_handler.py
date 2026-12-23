@@ -339,7 +339,8 @@ class MetricsEventHandler:
 
     def _handle_task_digest_drift(self, event: DigestMismatchInTask) -> None:
         """Handle relayed-task digest-drift event (fail-closed path)."""
-        prometheus_metrics.record_task_digest_drift(event.tenant_id)
+        if event.refused:  # the counter is of tasks failed; a drift a scope serves is in the event
+            prometheus_metrics.record_task_digest_drift(event.tenant_id)
 
     def _handle_task_consent_decided(self, event: TaskConsentDecided) -> None:
         """Handle a mid-flight input-required consent decision event."""

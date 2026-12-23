@@ -59,6 +59,13 @@ class DigestEnforcement(StrEnum):
     BLOCK = "block"
 
 
+class DescriptionChanges(StrEnum):
+    """What ``block`` does with a plain description change (ADR-033 §4)."""
+
+    REFUSE = "refuse"
+    RECORD = "record"
+
+
 class DigestUnknownPolicy(StrEnum):
     """How to handle tools that have no digest in the allowlist."""
 
@@ -148,11 +155,13 @@ class DigestPolicy:
         enforcement: What to do when a digest mismatch is detected.
         unknown: What to do when a tool has no known digest in the allowlist.
         allowlist: Set of approved tool digests.
+        description_changes: What ``block`` does with a plain description change.
     """
 
     enforcement: DigestEnforcement
     unknown: DigestUnknownPolicy
     allowlist: frozenset[ToolDigest]
+    description_changes: DescriptionChanges = DescriptionChanges.REFUSE
 
     def __post_init__(self):
         if not isinstance(self.enforcement, DigestEnforcement):
