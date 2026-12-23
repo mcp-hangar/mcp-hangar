@@ -359,13 +359,18 @@ class ToolPinRecorded(DomainEvent):
     Attributes:
         mcp_server_id: The server the pin is declared for.
         tool_name: The pinned tool.
-        sha256: The pinned digest (the definition as a whole).
+        sha256: The pinned digest: of the definition as a whole, or for a
+            three-digest pin of the three digests together (`DigestParts.sha256`).
         tenant_id: The tenant the pin is for; None for all tenants.
         previous_sha256: The digest this pin replaced; None for a first pin.
         upstream: The upstream identity the pin is bound to, if it is (#1802).
         structure_sha256: Digest of the name and schemas alone, when the tool is
-            served with this digest as the pin is recorded; None otherwise.
+            served with this digest as the pin is recorded; None otherwise. A
+            three-digest pin always has it, from the pin itself.
         description_sha256: Digest of the description alone, on the same terms.
+        annotations_sha256: Digest of the annotations; None for a legacy pin.
+        form: The pin's form, ``legacy`` or ``three_digest`` (ADR-033). It names
+            what ``sha256`` is a digest of. A record written before it is legacy.
         approved_by: Who approved it. A pin comes from the configuration file, which
             carries no author, so this is ``config``; the file is the authority.
         source: Where the pin was read from (``config``).
@@ -379,6 +384,8 @@ class ToolPinRecorded(DomainEvent):
     upstream: str | None = None
     structure_sha256: str | None = None
     description_sha256: str | None = None
+    annotations_sha256: str | None = None
+    form: str = "legacy"
     approved_by: str = "config"
     source: str = "config"
     schema_version: int = 1

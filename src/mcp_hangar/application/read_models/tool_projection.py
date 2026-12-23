@@ -16,12 +16,13 @@ import logging
 import threading
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
+from functools import cached_property
 from typing import TYPE_CHECKING, Any, Literal
 
 from ..._sdk_compat import Tool as MCPTool
 from ...domain.contracts.withdrawals import IWithdrawalOverlay
-from ...domain.services.digest_computation import compute_tool_digest
-from ...domain.value_objects.tool_digest import DigestEnforcement, ToolDigest
+from ...domain.services.digest_computation import compute_three_digests, compute_tool_digest
+from ...domain.value_objects.tool_digest import DigestEnforcement, PinForm, ToolDigest
 
 if TYPE_CHECKING:
     from ...domain.model.tool_catalog import ToolSchema
@@ -81,16 +82,19 @@ WITHHELD_INVALID_DEFINITION = "invalid_definition"
 #: through what the operator meant to pin.
 UNREADABLE_PIN_SHA256 = "0" * 64
 
-#: The fields of an upstream tool definition a ``block`` pin vouches for: exactly
-#: the ones `compute_tool_digest` hashes (SEP-1766). An allow-list, so a field the
+#: The fields of an upstream tool definition a legacy ``block`` pin vouches for:
+#: exactly the ones `compute_tool_digest` hashes (SEP-1766). An allow-list, so a field the
 #: spec adds later is withheld from a pinned tool until a pin covers it.
 PINNED_TOOL_FIELDS = ("name", "description", "inputSchema", "outputSchema")
 
 
-def pinned_definition(tool: Mapping[str, Any]) -> dict[str, Any]:
+def pinned_definition(tool: Mapping[str, Any], *, annotations: bool = False) -> dict[str, Any]:
     """*tool* cut down to what its pin vouches for: :data:`PINNED_TOOL_FIELDS`.
 
-    A pin digests four fields, so an upstream can change ``title``,
+    With *annotations*, its ``annotations`` too, which a three-digest pin covers
+    (ADR-033 §2).
+
+    A legacy pin digests four fields, so an upstream can change ``title``,
     ``annotations``, ``execution``, ``icons`` or ``_meta`` under a matching
     digest: put instructions in ``title``, or flip ``readOnlyHint`` on to skip a
     client's confirmation. Served without them, a client falls back to the
@@ -106,14 +110,15 @@ def pinned_definition(tool: Mapping[str, Any]) -> dict[str, Any]:
     (the flat name on the front door, ``digest`` and ``pinned_digest`` on
     ``hangar_tools`` and REST), which therefore stay.
     """
-    return {key: tool[key] for key in PINNED_TOOL_FIELDS if key in tool}
+    fields = (*PINNED_TOOL_FIELDS, "annotations") if annotations else PINNED_TOOL_FIELDS
+    return {key: tool[key] for key in fields if key in tool}
 
 
 def definition_fault(tool: Mapping[str, Any]) -> str | None:
     """Why *tool* cannot be served, as the error type that said so, or None when it can (#2398, #2399).
 
     A definition is served when it encodes as UTF-8 JSON, validates as an MCP
-    ``Tool`` and has a digest. A lone surrogate in any field has no UTF-8
+    ``Tool`` and has the digests of either pin form. A lone surrogate in any field has no UTF-8
     encoding, so no response can carry it and no digest covers it; a
     description that is not a string is not a ``Tool``. The whole definition is
     checked, not only the fields a pin serves (ADR-033: such a tool fails
@@ -123,6 +128,7 @@ def definition_fault(tool: Mapping[str, Any]) -> str | None:
         json.dumps(tool, ensure_ascii=False).encode("utf-8")
         MCPTool.model_validate(dict(tool))
         compute_tool_digest(dict(tool))
+        compute_three_digests(dict(tool))
     except (ValueError, TypeError) as exc:  # pydantic's ValidationError is a ValueError
         return type(exc).__name__
     return None
@@ -167,6 +173,19 @@ class ToolProjection:
     digest: ToolDigest
     status: Literal["active", "withdrawn"] = "active"
     tenant_overrides: Mapping[str, str] = field(default_factory=dict)
+
+    @cached_property
+    def three_digest(self) -> str:
+        """What a three-digest pin's ``sha256`` is compared with (`DigestParts.sha256`).
+
+        A tool not discovered yet has no definition, and answers the placeholder
+        of ``digest``, which no pin matches.
+        """
+        return compute_three_digests(self.schema).sha256 if self.schema else self.digest.sha256
+
+    def digest_as(self, form: PinForm) -> str:
+        """The digest of this definition that a pin of *form* is compared with."""
+        return self.three_digest if form is PinForm.THREE_DIGEST else self.digest.sha256
 
     def effective_status(self, tenant_id: str | None = None) -> str:
         """Return the status that applies for *tenant_id*.
@@ -919,7 +938,9 @@ class ToolProjectionRegistry(IWithdrawalOverlay):
         ``digest`` is the SEP-1766 fingerprint of *tool* exactly as listed,
         from :func:`compute_tool_digest` -- the function ``mcp-hangar pin``
         uses. The projection's digest is reused when its schema is the listed
-        one, so a listing does not hash again what discovery already hashed.
+        one, so a listing does not hash again what discovery already hashed. Next
+        to a three-digest pin, ``digest`` is in that pin's form instead, so the two
+        fields can be compared (ADR-033 §2).
 
         ``pinned_digest`` is the pin :meth:`resolve_pin` finds for *tenant_id*
         on the id the caller *named*, then on the server *served_by* (a group's
@@ -943,26 +964,39 @@ class ToolProjectionRegistry(IWithdrawalOverlay):
         """
         name = str(tool.get("name", ""))
         server = served_by or named
-        with self._lock:
-            projection = self._projections.get((server, name))
-        if projection is not None and projection.schema == dict(tool):
-            digest = projection.digest.sha256
-        elif definition_fault({"description": "", "inputSchema": {}, **tool}) is not None:  # the catalogue's defaults
+        served = self._as_listed(tool, server)
+        if served is None:
             return {"name": shown_name(name), "withheld": WITHHELD_INVALID_DEFINITION}
-        else:
-            digest = compute_tool_digest(dict(tool)).sha256
-        fields = {"digest": digest}
+        fields = {"digest": served.digest.sha256}
         pin = self.resolve_pin(named, name, tenant_id)
         if pin is None and server != named:
             pin = self.resolve_pin(server, name, tenant_id)
         if pin is not None:
-            fields["pinned_digest"] = pin.sha256
-        if self.drifted_pin(name, digest, tenant_id, dict.fromkeys((named, server, *groups))) is not None:
+            fields = {"digest": served.digest_as(pin.form), "pinned_digest": pin.sha256}
+        scopes = dict.fromkeys((named, server, *groups))
+        if self.drifted_pin(name, served.digest.sha256, tenant_id, scopes, three_digest=served.three_digest):
             fields["withheld"] = WITHHELD_DIGEST_DRIFT
         return fields
 
+    def _as_listed(self, tool: Mapping[str, Any], server: str) -> ToolProjection | None:
+        """*tool* exactly as listed, with its digests, or None when it cannot be served."""
+        name = str(tool.get("name", ""))
+        with self._lock:
+            projection = self._projections.get((server, name))
+        if projection is not None and projection.schema == dict(tool):
+            return projection
+        if definition_fault({"description": "", "inputSchema": {}, **tool}) is not None:  # the catalogue's defaults
+            return None
+        return ToolProjection(server, name, schema=dict(tool), digest=compute_tool_digest(dict(tool)))
+
     def drifted_pin(
-        self, tool: str, digest: str, tenant_id: str | None, scopes: Iterable[str]
+        self,
+        tool: str,
+        digest: str,
+        tenant_id: str | None,
+        scopes: Iterable[str],
+        *,
+        three_digest: str | None = None,
     ) -> tuple[str, ToolDigest] | None:
         """The first ``(scope, pin)`` on *scopes* that *tool* at *digest* drifted from and that blocks (#1776).
 
@@ -980,7 +1014,10 @@ class ToolProjectionRegistry(IWithdrawalOverlay):
 
         Args:
             tool: The tool's name.
-            digest: The SHA-256 of the definition the listing would show.
+            digest: The SHA-256 of the definition the listing would show, which a
+                legacy pin is compared with.
+            three_digest: The same definition's `ToolProjection.three_digest`, which
+                a three-digest pin is compared with. Without it such a pin drifts.
             tenant_id: The caller's tenant; each pin resolves as for the call.
             scopes: Each id whose pins hold the tool: the server, and the groups
                 that own it or the group the listing was made through.
@@ -988,7 +1025,7 @@ class ToolProjectionRegistry(IWithdrawalOverlay):
         with self._lock:
             for scope in scopes:
                 pin = self.resolve_pin(scope, tool, tenant_id)
-                if pin is None or pin.sha256 == digest:
+                if pin is None or pin.sha256 == (digest if pin.form is PinForm.LEGACY else three_digest):
                     continue
                 if self._digest_enforcement.get(scope, DigestEnforcement.BLOCK) == DigestEnforcement.BLOCK:
                     return scope, pin
@@ -1007,38 +1044,47 @@ class ToolProjectionRegistry(IWithdrawalOverlay):
         Every surface that serves a tool definition calls this, with the
         scopes its drift check uses. A pin in ``block`` mode on any of
         *scopes*, resolved for *tenant_id* as for the call, cuts the tool down
-        to the fields the pin covers, drifted or not. With *any_tenant* (a
+        to the fields the pin covers, drifted or not. Its ``annotations`` stay only
+        when every such pin has the three-digest form (ADR-033 §7). With *any_tenant* (a
         fleet-wide surface such as REST) a pin for any tenant counts. A tool no
         such pin covers, or one under ``warn`` or ``audit``, is served whole.
         """
         name = str(tool.get("name", ""))
+        pins: list[ToolDigest] = []
         with self._lock:
             for scope in scopes:
                 if self._digest_enforcement.get(scope, DigestEnforcement.BLOCK) != DigestEnforcement.BLOCK:
                     continue
                 if any_tenant:
-                    key = (scope, name)
-                    pinned = key in self._config_pins_all_tenants or bool(self._config_pins.get(key))
-                else:
-                    pinned = self.resolve_pin(scope, name, tenant_id) is not None
-                if pinned:
-                    return pinned_definition(tool)
-        return dict(tool)
+                    pins.extend(self._pins_for_any_tenant(scope, name))
+                elif (pin := self.resolve_pin(scope, name, tenant_id)) is not None:
+                    pins.append(pin)
+        if not pins:
+            return dict(tool)
+        return pinned_definition(tool, annotations=all(pin.form is PinForm.THREE_DIGEST for pin in pins))
 
-    def drifted_for_any_tenant(self, tool: str, digest: str, scopes: Iterable[str]) -> bool:
-        """Whether *tool* at *digest* drifted from a blocking pin on *scopes* for any tenant or all (#1776).
+    def _pins_for_any_tenant(self, scope: str, tool: str) -> list[ToolDigest]:
+        """Every pin *scope* declares for *tool*, for a tenant or for all. Called with the lock held."""
+        pins = [*self._config_pins.get((scope, tool), {}).values()]
+        if (all_tenants := self._config_pins_all_tenants.get((scope, tool))) is not None:
+            pins.append(all_tenants)
+        return pins
+
+    def drifted_for_any_tenant(self, tool: Mapping[str, Any], server: str, scopes: Iterable[str]) -> bool:
+        """Whether *tool*, as *server* lists it, drifted from a blocking pin on *scopes* for any tenant or all (#1776).
 
         For a fleet-wide surface such as REST, which has no tenant to resolve
         a pin for: a tool withheld from any tenant is shown withheld there too.
+        One that cannot be served matches no pin.
         """
+        name = str(tool.get("name", ""))
+        served = self._as_listed(tool, server)
         with self._lock:
             for scope in scopes:
                 if self._digest_enforcement.get(scope, DigestEnforcement.BLOCK) != DigestEnforcement.BLOCK:
                     continue
-                pins = [*self._config_pins.get((scope, tool), {}).values()]
-                if (all_tenants := self._config_pins_all_tenants.get((scope, tool))) is not None:
-                    pins.append(all_tenants)
-                if any(pin.sha256 != digest for pin in pins):
+                pins = self._pins_for_any_tenant(scope, name)
+                if any(served is None or pin.sha256 != served.digest_as(pin.form) for pin in pins):
                     return True
         return False
 
