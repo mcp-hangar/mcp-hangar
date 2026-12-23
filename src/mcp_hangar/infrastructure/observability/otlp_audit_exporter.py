@@ -399,7 +399,9 @@ class OTLPAuditExporter:
             mcp_server_id: The logical target the caller named: the group, for
                 a group call (#1594).
             tool_name: Tool that was invoked.
-            status: Outcome -- "success", "error", or "denied" for a refused call.
+            status: Outcome -- "success", "error", "input_required" for a call the
+                upstream answered with a question (#2431), or "denied" for a
+                refused call.
             duration_ms: Call duration in milliseconds.
             user_id: Optional calling user identity.
             session_id: Optional MCP session identifier.

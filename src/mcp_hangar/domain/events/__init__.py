@@ -123,6 +123,8 @@ from .interceptors import (
     InterceptorInvoked,
 )
 from .invocation import (
+    OUTCOME_INPUT_REQUIRED,
+    OUTCOME_SUCCESS,
     ToolCallRefused,
     ToolInvocationCompleted,
     ToolInvocationFailed,
@@ -205,6 +207,8 @@ def canonical_event_type(event_type: str) -> str:
 
 
 __all__ = [
+    "OUTCOME_INPUT_REQUIRED",
+    "OUTCOME_SUCCESS",
     "LEGACY_EVENT_TYPE_NAMES",
     "canonical_event_type",
     "ProviderLoadFailed",

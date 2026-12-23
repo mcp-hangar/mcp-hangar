@@ -14,6 +14,7 @@ from .refusal import (
     CALLER_ROLES,
     ROUTE_BACKEND,
     TOOL_INVOCATION_DENIED,
+    TOOL_INVOCATION_INPUT_REQUIRED,
     caller_cost_data,
     event_type_for_status,
     peer_key_data,
@@ -35,6 +36,7 @@ _EVENT_ID_MAP: dict[str, str] = {
     "ToolInvocationCompleted": "101",
     "ToolInvocationFailed": "102",
     TOOL_INVOCATION_DENIED: "103",
+    TOOL_INVOCATION_INPUT_REQUIRED: "104",
     "ProviderStateChanged": "202",
 }
 

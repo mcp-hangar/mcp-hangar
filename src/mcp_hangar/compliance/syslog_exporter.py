@@ -15,6 +15,7 @@ from .refusal import (
     CALLER_ROLES,
     ROUTE_BACKEND,
     TOOL_INVOCATION_DENIED,
+    TOOL_INVOCATION_INPUT_REQUIRED,
     caller_cost_data,
     event_type_for_status,
     peer_key_data,
@@ -32,6 +33,7 @@ _MSG_ID_MAP: dict[str, str] = {
     "ToolInvocationCompleted": "101",
     "ToolInvocationFailed": "102",
     TOOL_INVOCATION_DENIED: "103",
+    TOOL_INVOCATION_INPUT_REQUIRED: "104",
     "ProviderStateChanged": "202",
 }
 
@@ -41,6 +43,7 @@ _SEVERITY_MAP: dict[str, int] = {
     "ToolInvocationFailed": 3,
     # Warning, the level `batch_call_refused` logs a refusal at: a decision, not a failure.
     TOOL_INVOCATION_DENIED: 4,
+    TOOL_INVOCATION_INPUT_REQUIRED: 6,
     "ProviderStateChanged": 4,
 }
 

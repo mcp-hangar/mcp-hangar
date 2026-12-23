@@ -16,7 +16,13 @@ from datetime import UTC, datetime
 from mcp_hangar import __version__
 from mcp_hangar.application.event_handlers.audit_handler import AuditRecord
 
-from .refusal import CALLER_ROLES, ROUTE_BACKEND, TOOL_INVOCATION_DENIED, refusal_wire_fields
+from .refusal import (
+    CALLER_ROLES,
+    ROUTE_BACKEND,
+    TOOL_INVOCATION_DENIED,
+    TOOL_INVOCATION_INPUT_REQUIRED,
+    refusal_wire_fields,
+)
 
 # CEF header constants
 CEF_VERSION = "0"
@@ -39,6 +45,7 @@ _SIGNATURE_MAP: dict[str, tuple[str, str]] = {
     "ToolInvocationCompleted": ("101", "Tool Invocation Completed"),
     "ToolInvocationFailed": ("102", "Tool Invocation Failed"),
     TOOL_INVOCATION_DENIED: ("103", "Tool Invocation Denied"),
+    TOOL_INVOCATION_INPUT_REQUIRED: ("104", "Tool Invocation Input Required"),
     "ProviderStarted": ("200", "Provider Started"),
     "ProviderStopped": ("201", "Provider Stopped"),
     "ProviderStateChanged": ("202", "Provider State Changed"),
@@ -61,6 +68,7 @@ _SEVERITY_MAP: dict[str, int] = {
     "ToolInvocationFailed": 7,
     # Medium: a policy refusing a call is the gateway working, and still worth a look.
     TOOL_INVOCATION_DENIED: 5,
+    TOOL_INVOCATION_INPUT_REQUIRED: 1,
     "ProviderStarted": 1,
     "ProviderStopped": 3,
     "ProviderStateChanged": 3,

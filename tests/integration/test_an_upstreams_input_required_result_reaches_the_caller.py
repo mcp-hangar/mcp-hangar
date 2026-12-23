@@ -22,7 +22,10 @@ from __future__ import annotations
 
 import io
 import json
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from typing import Any, ClassVar
+from unittest.mock import Mock
 
 from mcp_types.methods import serialize_server_result
 
@@ -453,3 +456,60 @@ def test_null_and_malformed_input_responses_are_refused_on_prompts_get_every_tim
             assert payload["error"]["code"] == -32602, payload
 
         assert len(door.upstream.received) == before
+
+
+@contextmanager
+def _recorded() -> Iterator[tuple[Any, Callable[[], dict[str, float]]]]:
+    """An audit exporter and the ``mcp_hangar_tool_calls`` counts by status, both fed inside the block (#2431)."""
+    from mcp_hangar.application.event_handlers.audit_event_handler import OTLPAuditEventHandler
+    from mcp_hangar.domain.contracts.event_bus import HandlerKind
+    from mcp_hangar.domain.events import ToolInvocationCompleted, ToolInvocationFailed
+    from mcp_hangar.infrastructure.observability.metrics_event_handler import MetricsEventHandler
+    from mcp_hangar.metrics import TOOL_CALLS_TOTAL
+    from mcp_hangar.server.context import get_context
+
+    def counts() -> dict[str, float]:
+        return {s.labels["status"]: s.value for s in TOOL_CALLS_TOTAL.collect() if s.labels["mcp_server"] == SERVER}
+
+    exporter, bus = Mock(), get_context().event_bus
+    handlers = (MetricsEventHandler().handle, OTLPAuditEventHandler(exporter).handle)
+    pairs = [(kind, handler) for kind in (ToolInvocationCompleted, ToolInvocationFailed) for handler in handlers]
+    before = counts()
+    for kind, handler in pairs:
+        bus.subscribe(kind, handler, kind=HandlerKind.EFFECT)
+    try:
+        yield exporter, lambda: {k: v - before.get(k, 0) for k, v in counts().items() if v != before.get(k, 0)}
+    finally:  # the bus is the process's own
+        for kind, handler in pairs:
+            bus.unsubscribe(kind, handler)
+
+
+def _audited(exporter: Any) -> list[str]:
+    return [call.kwargs["status"] for call in exporter.export_tool_invocation.call_args_list]
+
+
+def test_a_relayed_round_is_recorded_as_input_required_and_its_retry_as_a_success() -> None:
+    with _door() as door, _recorded() as (exporter, counted):
+        sealed = _input_required(door)["requestState"]
+        assert counted() == {"input_required": 1}
+        assert _audited(exporter) == ["input_required"]
+
+        assert not jsonrpc(_retry(door, TENANT_A, sealed))["result"].get("isError")
+        assert counted() == {"input_required": 1, "success": 1}
+        assert _audited(exporter) == ["input_required", "success"]
+
+
+def test_a_round_refused_to_a_legacy_caller_is_recorded_as_input_required() -> None:
+    with _door() as door, _recorded() as (exporter, counted):
+        assert jsonrpc(door.call(TENANT_A, TOOL, era=LEGACY))["result"]["isError"] is True
+        assert counted() == {"input_required": 1}
+        assert _audited(exporter) == ["input_required"]
+
+
+def test_a_hangar_call_answered_input_required_is_recorded_as_such() -> None:
+    upstream = type("_Asking", (_AskingUpstream,), {"received": [], "ids": []})
+    calls = [{"mcp_server": SERVER, "tool": TOOL, "arguments": {}}]
+    with front_door((TOOL,), topology="egress", upstream_class=upstream) as door, _recorded() as (exporter, counted):
+        jsonrpc(door.call(TENANT_A, "hangar_call", {"calls": calls}))
+        assert counted() == {"input_required": 1}
+        assert _audited(exporter) == ["input_required"]
