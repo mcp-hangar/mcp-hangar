@@ -163,8 +163,8 @@ class TestSqlShapes:
         event_sql, event_params = mock_cursor.execute.call_args_list[1][0]
         event_sql = _norm(event_sql)
         assert event_sql.startswith("INSERT INTO events")
-        assert "(stream_id, stream_version, event_type, data, created_at)" in event_sql
-        assert event_sql.count("%s") == 5
+        assert "(stream_id, stream_version, event_type, data, metadata, created_at)" in event_sql
+        assert event_sql.count("%s") == 6
         assert event_params[0] == "s1"
         assert event_params[1] == 0  # -1 + 1
 
@@ -262,7 +262,7 @@ class _FakeCursor:
         self._result = [(row["version"],)] if row else []
 
     def _insert_event(self, params: tuple) -> None:
-        stream_id, stream_version, event_type, data, created_at = params
+        stream_id, stream_version, event_type, data, metadata, created_at = params
         self._db.events.append(
             {
                 "global_position": self._db.next_position(),
@@ -270,6 +270,7 @@ class _FakeCursor:
                 "stream_version": stream_version,
                 "event_type": event_type,
                 "data": data,
+                "metadata": metadata,
                 "created_at": created_at,
                 # A real server assigns this at write time and the row becomes
                 # visible at commit time. Here those are the same instant --
@@ -299,7 +300,10 @@ class _FakeCursor:
             ),
             key=lambda e: (e["xact_id"], e["global_position"]),
         )[:limit]
-        self._result = [(e["xact_id"], e["global_position"], e["stream_id"], e["event_type"], e["data"]) for e in rows]
+        self._result = [
+            (e["xact_id"], e["global_position"], e["stream_id"], e["event_type"], e["data"], e["metadata"])
+            for e in rows
+        ]
 
     def _select_stream_events(self, params: tuple) -> None:
         stream_id, from_version = params
