@@ -277,6 +277,7 @@ class ConfigFileManager:
         configs: dict[str, dict],
         deps: DependencyStatus | None = None,
         pins: dict[str, dict[str, str]] | None = None,
+        withdrawn: dict[str, list[str]] | None = None,
     ) -> str:
         """Generate initial config.yaml content.
 
@@ -294,6 +295,8 @@ class ConfigFileManager:
                 Absent (or `--skip-test`) means no pins are written -- an
                 unverified pin would be worse than none, since it would refuse
                 every call to a tool nobody digested.
+            withdrawn: `{mcp_server: [tool]}` flagged as they were pinned, to be
+                withheld until the operator removes them (#2339).
 
         Returns:
             YAML configuration string.
@@ -354,6 +357,10 @@ class ConfigFileManager:
                 lines.append("      pins:")
                 for tool, digest in sorted(server_pins.items()):
                     lines.append(f"        {tool}: {digest}")
+            if held := (withdrawn or {}).get(mcp_server.name):
+                lines.append("      # Withheld: the description reads like an instruction to the agent.")
+                lines.append("      # Review it, then remove the name here to serve the tool. Keep its pin.")
+                lines.append(f"      withdrawn: {json.dumps(held)}")
 
             lines.append("")
 
@@ -397,6 +404,7 @@ class ConfigFileManager:
         configs: dict[str, dict],
         deps: DependencyStatus | None = None,
         pins: dict[str, dict[str, str]] | None = None,
+        withdrawn: dict[str, list[str]] | None = None,
     ) -> None:
         """Write initial configuration to file.
 
@@ -406,6 +414,7 @@ class ConfigFileManager:
             deps: Optional dependency status for runtime selection.
             pins: `{mcp_server: {tool: sha256}}` to write under each server's
                 `tool_projection`.
+            withdrawn: `{mcp_server: [tool]}` to write beside the pins.
         """
-        content = self.generate_initial_config(mcp_servers, configs, deps, pins=pins)
+        content = self.generate_initial_config(mcp_servers, configs, deps, pins=pins, withdrawn=withdrawn)
         write_private(self.config_path, content)

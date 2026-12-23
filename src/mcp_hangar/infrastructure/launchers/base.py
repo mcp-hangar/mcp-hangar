@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import Any, ClassVar
 
+from structlog.contextvars import bound_contextvars
+
 from ...observability.conventions import McpServer
 from ...observability.tracing import get_tracer
 
@@ -21,7 +23,9 @@ class McpServerLauncher:
     The caller passes ``mcp_server_id`` and ``mcp_server_mode`` so the span
     carries the server's own mode, the one the cold start metric uses: docker
     and podman servers both run on ``ContainerLauncher``, so the class cannot
-    say which it is. A failed launch is recorded by the tracer itself.
+    say which it is. A failed launch is recorded by the tracer itself. Every line
+    logged during ``_launch`` carries the two as well, as ``mcp_server_id`` and
+    ``mode`` (#2472).
     """
 
     #: Whether ``_launch`` itself takes ``mcp_server_id``. The caller passes the
@@ -40,7 +44,9 @@ class McpServerLauncher:
                 span.set_attribute(McpServer.ID, str(server_id))
             if mode is not None:
                 span.set_attribute(McpServer.MODE, str(mode))
-            return self._launch(*args, **kwargs)
+            known = {"mcp_server_id": server_id, "mode": mode}
+            with bound_contextvars(**{key: str(value) for key, value in known.items() if value is not None}):
+                return self._launch(*args, **kwargs)
 
     def _launch(self, *args: Any, **kwargs: Any) -> Any:
         """Do the launch. Each launcher implements this with its own arguments."""

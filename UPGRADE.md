@@ -1,5 +1,137 @@
 # Upgrading MCP Hangar
 
+## Upgrade to 2.43.0
+
+### A server created over REST starts without an earlier server's stored tool-access policy
+
+On shared storage, a server created with `POST /api/mcp_servers` under an id an earlier server had used was governed by the tool-access policy stored for that earlier server, after a restart or a reload. It now starts without it. If you delete a server and create it again under the same id, set its policy again with `POST /api/auth/policies/provider/<id>`; on a local SQLite store without a lease keeper this was already so since 2.40.0. A replica whose configuration file declares the id is not affected, and neither is a server that discovery registers again.
+
+`GET /api/auth/policies/provider/<id>` reads the stored row, so it can still show the earlier server's policy while the new server runs without it. Setting or clearing the policy settles both.
+
+A row that names no server still applies to a server created under the id, and only narrows it: one stored before the server existed, or by a release before 2.41. Remove a leftover one with `DELETE /api/auth/policies/provider/<id>`.
+
+The start adds a nullable `superseded_at` column to `tool_access_policies`, on SQLite and PostgreSQL. A replica on an older release can run next to this one: a policy it stores applies on every replica, but until it is upgraded it still applies the earlier server's row itself, and a server created through it is not kept clear of that row.
+
+### A tool flagged at its first pin is withheld until you release it
+
+`mcp-hangar pin --write` and `mcp-hangar init` screen the description of each tool they pin for the first time. A tool whose description read like an instruction to the agent used to be named in the output and pinned, and was served. It is now also added to `tool_projection.withdrawn` of its server: it is left out of every listing and a call of it is refused, for every caller.
+
+A script that runs `pin --write` or `init` and then expects every tool to be served must read the output. Each such tool is printed as `withheld`, and `pin --write --json` names them under `withheld`. The exit code does not change.
+
+To serve a withheld tool, review its description, remove its name from the list, keep its pin, and reload or restart Hangar:
+
+```yaml
+mcp_servers:
+  demo:
+    tool_projection:
+      pins:
+        echo: 3b0c1f5e7a9d2c4b6e8f0a1b2c3d4e5f60718293a4b5c6d7e8f9010203040506  # keep
+      withdrawn: [echo]  # remove echo
+```
+
+The pin records that you decided. A tool that has a pin is not screened, so later runs of `pin --write` do not withhold it again, whether or not its description changed. If you delete the pin, or `pin --write` runs while the server no longer serves the tool and so drops the pin, the next pin is a first pin and the tool is screened again. `init` run over an existing configuration with "backup and overwrite", which `-y` does, starts a new file, so it screens every tool again. Tools pinned before this release are not affected.
+
+### a task update's answers count against the payload limits and the L7 secret patterns
+
+A `tasks/update` (SEP-2663) now passes the answer inspection a `tools/call` retry's `inputResponses` passes. Its `input_responses` are read by the argument rules of the L7 egress policy on the task's server, `secretPatterns` and `maxPayloadBytes`, and by the validators that opt in with `inspects_input_responses`, the `payload_size` validator among them. In Enforce a deny refuses the update with `-32602` and `data.error_type` set to `EgressPolicyDeniedError` or `ValidatorDenied`, and the upstream is not asked anything. In Audit the verdict is recorded and the update goes through. Before, an update was relayed without these checks.
+
+If task updates near a limit are refused after the upgrade, raise `maxPayloadBytes` or the validator's `max_bytes` to cover the answers. A custom `IValidator` that opts in to `inputResponses` now also sees a task update's answers: its payload is `{"name": <tool>, "arguments": {}, "inputResponses": <answers>}` with `method` `tools/call`, the shape of a retry of a call that had no arguments. Gateways without an L7 policy on the task's server and without such validators see no change.
+
+### `jwt_authenticated`, `authentication_succeeded` and the batch lines are logged at DEBUG
+
+At the default `INFO` level a successful call no longer writes `jwt_authenticated`, `authentication_succeeded`, `batch_completed` or the `domain_event` lines for `BatchInvocationRequested`, `BatchCallCompleted` and `BatchInvocationCompleted`. These lines carried fields that no other `INFO` line has: `issuer` and `source_ip` from `jwt_authenticated`, `auth_method` and `source_ip` from `authentication_succeeded`, and the batch id, counts and `elapsed_ms` from `batch_completed`. Each successful authentication still writes the `AuthenticationSucceeded` line, with its `tenant_id`. Each front-door call still writes `front_door_tool_call`, with the principal, the tenant, the outcome and `duration_ms`.
+
+If a dashboard, alert or log query reads one of the lines above, set `MCP_LOG_LEVEL=DEBUG` (or `logging.level: DEBUG`) to get it back, or move the query to `AuthenticationSucceeded` or `front_door_tool_call`. `BatchCallCompleted` and the `ToolInvocation*` events are still written to the event store. An API-key caller still gets `api_key_authenticated` at `INFO`. A failed authentication is logged as before.
+
+### The MCP SDK is 2.4.0 and pydantic requires 2.14.0
+
+`mcp-hangar` now requires `mcp==2.4.0`, `mcp-types==2.4.0`, and
+`pydantic>=2.14.0` (previously `mcp==2.3.0`, `mcp-types==2.3.0`, and
+`pydantic>=2.12.0`). Both SDK packages stay pinned exactly. Nothing in
+`config.yaml` changes.
+
+- A project that pins `mcp` itself, or installs `mcp-hangar` beside a package
+  that does, needs `mcp==2.4.0` and `mcp-types==2.4.0`.
+- An environment that keeps an older `pydantic` (`2.12.x` or `2.13.x`) must
+  upgrade to `pydantic>=2.14.0`, matching the floor `mcp 2.4.0` declares for
+  Python 3.15+.
+- On the `2026-07-28` Streamable HTTP wire, handler-origin `PARSE_ERROR`,
+  `INVALID_REQUEST`, and `INVALID_PARAMS` errors on well-formed envelopes now
+  return HTTP `200` (malformed envelopes still return `400`), and stateless
+  mode answers non-`POST` methods with HTTP `405` (`Allow: POST`).
+
+### `hangar_call` reports a call whose upstream asks for input as failed
+
+When an upstream answers a call with a SEP-2322 `InputRequiredResult`, the call's entry in the `hangar_call` result is now `"success": false`, with `"result": null` and `error_type` `InputRequiredNotSupported`. Before, it was `"success": true` with the upstream's answer in `result`, its `requestState` included. The batch's own `success` and `failed` follow, and with `fail_fast` such a call stops the batch. The Python facade's `invoke` raises `ToolCallFailedError` with the code `InputRequiredNotSupported` instead of returning the answer.
+
+A caller that read `inputRequests` out of a `hangar_call` result has to stop: `hangar_call` cannot send the answers back. Call such a tool through the front door's flat `tools/call` with protocol revision 2026-07-28, which carries the whole exchange. Calls to upstreams that do not ask for input see no change.
+
+### `mcp_hangar_tool_calls` has a third `status`, `input_required`
+
+A call whose upstream answered with a SEP-2322 `InputRequiredResult` used to be recorded as a success. It is now recorded as `input_required`, on `hangar_call` and on the front door:
+
+- `mcp_hangar_tool_calls_total` counts it with `status="input_required"`. A sum over every `status` gives the same total as before, and an error rate from `mcp_hangar_tool_call_errors_total` does not change. A success rate of the form `status="success"` over all calls drops by these calls: divide by `status=~"success|error"` instead. A panel that draws one series per `status` value needs a third one to show them.
+- `mcp_hangar_tool_call_duration_seconds` still observes such a call, so its count is `success` plus `input_required`.
+- The OTLP audit record has `input_required` as its tool status.
+- The compliance export writes the new event type `ToolInvocationInputRequired`: CEF signature `104` (severity 1), LEEF event id `104`, syslog MSGID `104` (informational), and `"event_type": "ToolInvocationInputRequired"` with `"status": "input_required"` in JSON lines. Add it to a SIEM rule that lists the event types it accepts.
+- `ToolInvocationCompleted` carries `outcome`, `success` or `input_required`, in the event stream and the tool history. An event stored before the upgrade reads as `success`, whatever its upstream answered.
+
+A deployment whose upstreams never ask for input sees no new series and no new records.
+
+### A `tool_projection` withdrawal list that is not a list of names is refused
+
+`withdrawn`, `withdrawn_prompts` and `withdrawn_resources`, in the `tool_projection` block of a server or a group and under its `tenant_overrides.<tenant>`, must be lists of names. A string, a mapping, or a list element that is not a string or is an empty string used to be skipped without a word. It now refuses the configuration at boot, on reload and in `mcp-hangar config check`, with or without `HANGAR_CONFIG_STRICT=1`.
+
+Before upgrading, look at these keys in your configuration. Write a single name as a list, and quote a name that YAML reads as a number or a boolean:
+
+```yaml
+tool_projection:
+  withdrawn: [legacy_add]      # not: withdrawn: legacy_add
+  withdrawn_prompts: ["2024"]  # not: [2024]
+```
+
+After upgrading, `mcp-hangar config check` names the first such key by its path. An empty key (`withdrawn:` with nothing under it) and an empty list still withdraw nothing. A name that was skipped before is withdrawn once the list is corrected.
+
+### a call through a group checks the member's digest pin in the member's own mode
+
+This concerns you if a group member has pins under its `tool_projection` (`pins`, or `tenant_overrides.<tenant>.pins`) and is called through its group, with `hangar_call` or on the front door. Pins only on groups, and pins on servers in no group, work as before.
+
+A group call used to read the member's pin only when the group had no pin for the tool, and used the group's `digest_enforcement` for it. It now checks the group's pin and the pin of the member the call is routed to, each in the mode of its own scope, as the listings and a call naming the member do. When a tool no longer matches the member's pin:
+
+| Member's mode | Group | Before | Now |
+|---|---|---|---|
+| `block` (the default) | `digest_enforcement: audit` or `warn`, with or without a pin | served | refused, `ToolDigestMismatchError` |
+| `block` (the default) | a pin the tool matches | served | refused, `ToolDigestMismatchError` |
+| `audit` or `warn` | no pin, and `block` or no mode | refused | served, and the mismatch is recorded |
+
+Before upgrading, run `mcp-hangar pin --check`. For each member it reports as drifted, review the change and refresh the pin with `mcp-hangar pin --write --server <member>` (by hand for a member defined inside the group, which `--write` does not edit). If a tool should keep being served through the group while it differs from the member's pin, set `digest_enforcement: audit` on the member, not only on the group. If a member in `audit` or `warn` was relied on to refuse calls through its group, set `block` on the member, or declare the pin on the group.
+
+### a `mcp.hangar.volumes` label with a `$` in a host path is refused
+
+This concerns you if a Docker discovery source sets `allowed_mount_paths` and a container it discovers in `container` mode has a `$` in a host path of its `mcp.hangar.volumes` label. Without `allowed_mount_paths` every label volume was refused already, and volumes declared in `config.yaml` still expand `~` and environment variables.
+
+The label's path is now literal. Before, it was compared with `allowed_mount_paths` as written, and the gateway's environment variables were expanded in it when the container was started, so the directory that was mounted could differ from the one that was checked, and could be outside `allowed_mount_paths`. A container with such a label is no longer registered, and `docker_discovery_label_volumes_refused` names it in the log. Labels can come from the image as well as from the command that created the container.
+
+List the labels of your discovered containers with `docker ps -a --filter label=mcp.hangar.enabled=true --format '{{.Names}} {{.Label "mcp.hangar.volumes"}}'`. Where a path has a `$`, write the full path in the label, or declare the server in `config.yaml`. If you did not put the variable there yourself, check which directory was mounted.
+
+### logs from earlier releases may hold the `env` values of container servers
+
+This concerns you if you run servers in `docker` or `container` mode that declare `env`. Servers in `subprocess` and `remote` mode are not affected.
+
+Every release from 0.1.1 up to and including 2.42.0 wrote the container's whole `run` command to the log each time such a server started, at `INFO`, the default level. The line starts with `Container full command:` and held every variable as `-e NAME=value`, with `${VARIABLE}` references already resolved. Recent releases mask a value the log redaction recognises by format, such as a token with a known prefix or a password in a URL. An ordinary password or key was written in plain text. From this release the line holds `-e NAME` only. The container still gets its variables as before.
+
+The upgrade does not change logs already written. Search them, and any system they are shipped to, for `Container full command:`. If anyone other than the operator could read them, replace the passwords, keys and tokens those servers had in `env`, and remove or restrict the old lines. Nothing in the configuration has to change.
+
+### logs from earlier releases may hold the arguments of servers, and DEBUG still shows them
+
+This concerns you if you run servers in `subprocess`, `docker` or `container` mode with a password, key or token in `args` or `command`. Servers in `remote` mode are not affected.
+
+Every release from 0.1.1 up to and including 2.42.0 wrote arguments to the log each time such a server started, at `INFO`, the default level, with `${VARIABLE}` references already resolved. For a container the line starts with `Container full command:` and held all of them. For a subprocess it starts with `Launching subprocess:` and held the first five elements of the command, each cut to 50 characters. From this release the `INFO` lines give the server, its mode, the image or program and `argument_count`.
+
+At `DEBUG` the full command is still logged, in the lines `Container full command:` and `Subprocess full command:`. Values from `env` are not in them at any level, so pass a password, key or token through `env` where the server allows it, and use `DEBUG` only where the arguments may be read.
+
+The upgrade does not change logs already written. Search them, and any system they are shipped to, for the two older lines. If anyone other than the operator could read them, replace the passwords, keys and tokens those servers had in their arguments, and remove or restrict the old lines. A log query or alert that reads the command from an `INFO` line has to change. Nothing in the configuration has to.
+
 ## Upgrade to 2.42.0
 
 ### a group's REST tool-access policy only narrows the policy the file declares for the group
