@@ -2891,20 +2891,6 @@ class McpServer(AggregateRoot):
         with self._lock:
             return list(self._tools.list_tools())
 
-    def to_status_dict(self) -> dict[str, Any]:
-        """Get status as dictionary (for registry.list)."""
-        with self._lock:
-            return {
-                "mcp_server": self.mcp_server_id,
-                "state": self._state.value,
-                "alive": self._client is not None and self._client.is_alive(),
-                "mode": self._mode.value,
-                "image_or_command": self._image or self._command,
-                "tools_cached": self._tools.list_names(),
-                "health": self._health.to_dict(),
-                "meta": dict(self._meta),
-            }
-
     _SECRET_KEYS = frozenset({"bearer_token", "api_key", "basic_password"})
 
     @staticmethod

@@ -223,39 +223,6 @@ class TestProviderShutdown:
         assert provider.tools.count() == 0
 
 
-class TestProviderStatusDict:
-    """Test Provider to_status_dict method."""
-
-    def test_to_status_dict(self):
-        """Test status dictionary generation."""
-        provider = McpServer(
-            mcp_server_id="test-provider",
-            mode="subprocess",
-            command=["python", "-m", "test"],
-        )
-
-        status = provider.to_status_dict()
-
-        assert status["mcp_server"] == "test-provider"
-        assert status["state"] == "cold"
-        assert status["alive"] is False
-        assert status["mode"] == "subprocess"
-        assert "health" in status
-        assert "meta" in status
-
-    def test_to_status_dict_includes_tools(self):
-        """Test status dict includes cached tools."""
-        provider = McpServer(mcp_server_id="test", mode="subprocess", command=["test"])
-
-        from mcp_hangar.domain.model.tool_catalog import ToolSchema
-
-        provider._tools.add(ToolSchema(name="add", description="Add", input_schema={}))
-
-        status = provider.to_status_dict()
-
-        assert "add" in status["tools_cached"]
-
-
 class TestProviderCompatibility:
     """Test backward compatibility methods."""
 

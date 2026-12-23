@@ -90,6 +90,19 @@ def redact_arguments(arguments: dict[str, Any]) -> dict[str, Any]:
     return {key: ("[REDACTED]" if is_sensitive_key(key) else scrub(value, 1)) for key, value in arguments.items()}
 
 
+def command_summary(command: Any) -> dict[str, Any]:
+    """The program of a server's *command* and how many arguments follow it, never the arguments.
+
+    The shape a start error already reports (#2472). An argument has no name to
+    tell a credential by, so none is shown rather than some redacted. A command
+    written as one string, or whose first element holds spaces, is cut at the
+    first space: the rest of it counts as arguments.
+    """
+    parts = [command] if isinstance(command, str) else command if isinstance(command, list | tuple) else []
+    words = [*str(parts[0]).split(), *parts[1:]] if parts else []
+    return {"command": [words[0]] if words else [], "argument_count": max(len(words) - 1, 0)}
+
+
 def redact_http_headers(http: dict[str, Any]) -> dict[str, Any]:
     """A copy of an upstream `http` block with every `headers` value redacted, names kept (#2393).
 
