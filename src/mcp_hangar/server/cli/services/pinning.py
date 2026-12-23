@@ -27,7 +27,7 @@ from ....domain.services.description_screen import DescriptionCue, screen_tool
 from ....domain.services.digest_computation import compute_tool_digest
 from ....domain.value_objects import McpServerState
 from ....logging_config import get_logger
-from ....server.config import load_configuration
+from ....server.config import load_configuration, withdrawal_names
 from .smoke_test import DEFAULT_TIMEOUT_SECONDS, MIN_PER_SERVER_TIMEOUT_SECONDS, build_mcp_server
 
 logger = get_logger(__name__)
@@ -169,6 +169,26 @@ def observed_definitions(observations: list[Observation]) -> dict[str, dict[str,
 def describe_cues(cues: tuple[DescriptionCue, ...]) -> str:
     """One line naming each cue and the text it matched, for a terminal."""
     return "; ".join(f'{cue.cue}: "{cue.evidence}"' for cue in cues)
+
+
+def configured_withdrawals(config: dict[str, Any]) -> dict[str, list[str]]:
+    """Each server's all-tenants `tool_projection.withdrawn`; one that is no list of names is refused (#2434)."""
+    withdrawn: dict[str, list[str]] = {}
+    for server_id, spec in (config.get("mcp_servers") or {}).items():
+        projection = spec.get("tool_projection") if isinstance(spec, dict) else None
+        if isinstance(projection, dict) and "withdrawn" in projection:
+            where = f"mcp_servers.{server_id}.tool_projection.withdrawn"
+            withdrawn[str(server_id)] = withdrawal_names(where, "tool", projection["withdrawn"])
+    return withdrawn
+
+
+def describe_withheld(server: str, tool: str) -> str:
+    """What a first pin did with a flagged tool, and how the operator undoes it (#2339)."""
+    return (
+        f"{server}.{tool}: pinned, but not listed and refused on call. To serve it, review its description, "
+        f"remove its name from mcp_servers.{server}.tool_projection.withdrawn, keep its pin, "
+        "and reload or restart Hangar"
+    )
 
 
 def observe_digests(
@@ -374,14 +394,25 @@ def _group_drift(
     return drift
 
 
-def merge_pins(config: dict[str, Any], observations: list[Observation]) -> dict[str, Any]:
+def merge_pins(
+    config: dict[str, Any], observations: list[Observation], flagged: Flagged | None = None
+) -> dict[str, Any]:
     """Return *config* with observed digests merged into each server's pins.
 
-    Only servers that answered are touched, and only their `tool_projection.pins`
-    key: a server that failed to start keeps whatever pin it had, because
+    Each tool in *flagged* (from `screen_first_pins`) is also added to its server's
+    `tool_projection.withdrawn`, after the names already there: withheld from every
+    caller until the operator removes it (#2339). The pin is what remembers that
+    removal, since a tool that has one is not screened again.
+
+    Only servers that answered are touched, and only their `tool_projection` pins,
+    upstream and withdrawals: a server that failed to start keeps whatever pin it had, because
     replacing it with nothing would silently unpin a tool the operator pinned.
     For the same reason a skipped tool keeps its pin (#2405).
+
+    Raises:
+        ConfigurationError: A `withdrawn` list in *config* is not a list of names.
     """
+    withdrawn = configured_withdrawals(config)
     merged = dict(config)
     servers = dict(merged.get("mcp_servers") or {})
     for observation in observations:
@@ -396,6 +427,10 @@ def merge_pins(config: dict[str, Any], observations: list[Observation]) -> dict[
             # Binds the pins to where they were read from: they stop holding for a
             # server of the same name that points somewhere else (#1802).
             projection["upstream"] = observation.upstream
+        listed = withdrawn.get(observation.mcp_server_id, [])
+        held = [tool for tool in (flagged or {}).get(observation.mcp_server_id, {}) if tool not in listed]
+        if held:
+            projection["withdrawn"] = [*listed, *held]
         spec["tool_projection"] = projection
         servers[observation.mcp_server_id] = spec
     merged["mcp_servers"] = servers
