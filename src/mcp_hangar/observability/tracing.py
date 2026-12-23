@@ -15,6 +15,9 @@ Configuration via environment variables:
         variables win when set: see _span_limits().
     MCP_TRACING_CALLER_IDS: Put caller user, agent and session ids on spans
         (default: false). Read once by the bootstrap: see set_caller_ids_on_spans().
+    GRPC_ENABLE_FORK_SUPPORT: read by gRPC. Importing this module sets it to 0
+        when it is unset; an application that imported gRPC earlier is not
+        covered. See mcp_hangar.grpc_fork.
 
 OTLP trace exporter precedence, first match wins (resolve_otlp_exporter_settings):
     protocol: OTEL_EXPORTER_OTLP_TRACES_PROTOCOL, OTEL_EXPORTER_OTLP_PROTOCOL,
@@ -56,6 +59,7 @@ from dataclasses import dataclass
 from typing import Any, TypeVar
 
 from mcp_hangar.errors import ExpectedRefusal, bounded_error_type
+from mcp_hangar.grpc_fork import disable_grpc_fork_support
 from mcp_hangar.logging_config import env_length_limit, get_logger
 from mcp_hangar.metrics import record_otlp_export_failure
 from mcp_hangar.observability.conventions import MCP, EventDelivery, Gate, GenAI, Retry, Route, Saga, Shaping
@@ -80,6 +84,9 @@ TRACING_SHUTDOWN_TIMEOUT_S = 5.0
 #: Hangar's bound on an attribute value on its own provider, in characters; see _span_limits().
 SPAN_ATTRIBUTE_LENGTH_LIMIT = 256
 SPAN_ATTRIBUTE_LENGTH_LIMIT_ENV = "MCP_SPAN_ATTRIBUTE_LENGTH_LIMIT"
+
+# Before the first gRPC import in the process: the audit exporter imports this module first.
+disable_grpc_fork_support()
 
 # Check if OpenTelemetry is available
 try:
