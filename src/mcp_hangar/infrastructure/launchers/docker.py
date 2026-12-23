@@ -7,6 +7,7 @@ from mcp_hangar.domain.exceptions import McpServerStartError, ValidationError
 from mcp_hangar.domain.security.input_validator import InputValidator
 from mcp_hangar.domain.security.sanitizer import Sanitizer
 from mcp_hangar.domain.value_objects.capabilities import McpServerCapabilities
+from mcp_hangar.grpc_fork import operator_environ
 from mcp_hangar.logging_config import get_logger
 from mcp_hangar.stdio_client import StdioClient
 
@@ -259,6 +260,7 @@ class DockerLauncher(McpServerLauncher):
                 # MCP stdio is UTF-8; a locale codec ended capture on the first byte it rejected (#1688).
                 encoding="utf-8",
                 errors="replace",
+                env=operator_environ(),  # podman can pass its own environment on (env_host)
                 bufsize=1,
                 shell=False,  # Never use shell
             )

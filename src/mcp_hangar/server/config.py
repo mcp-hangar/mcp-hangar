@@ -33,6 +33,7 @@ from ..domain.value_objects.config import MaxConsecutiveFailures
 from ..domain.value_objects.mcp_server import RESERVED_MCP_SERVER_IDS, reserved_mcp_server_id_message
 from ..domain.value_objects.peer_identity import PeerIdentity, max_connection_age
 from ..domain.value_objects.tool_digest import DigestEnforcement, DigestParts, ToolDigest
+from ..grpc_fork import operator_environ
 from ..logging_config import get_logger
 from ..metrics import remove_group_series
 from ..response_limit import parse_max_response_bytes, resolve_max_response_bytes, set_default_max_response_bytes
@@ -767,7 +768,7 @@ def _interpolate_env_vars(config: dict[str, Any]) -> dict[str, Any]:
             def replace_env_var(match: re.Match[str]) -> str:
                 var_name = match.group(1)
                 default = match.group(2)
-                env_value = os.environ.get(var_name)
+                env_value = operator_environ().get(var_name)
                 if env_value is not None:
                     return env_value
                 if default is not None:
