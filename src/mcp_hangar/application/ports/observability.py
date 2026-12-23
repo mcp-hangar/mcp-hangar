@@ -266,6 +266,8 @@ class IAuditExporter(Protocol):
 
         *status* ``denied`` is a call Hangar refused (#1582); *refusal* then
         holds its bounded ``hangar.gate.*`` or ``hangar.l7.*`` attributes.
+        *status* ``input_required`` is a call the upstream answered with a
+        question instead of a result (#2431): not a success, not an error.
 
         *mcp_server_id* is the logical target the caller named -- the group,
         for a group call -- and *route_backend* the server the call was routed

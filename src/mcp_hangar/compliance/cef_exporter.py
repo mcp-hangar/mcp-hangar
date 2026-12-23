@@ -95,6 +95,7 @@ class CEFExporter:
           - "success" -> ToolInvocationCompleted
           - "error"/"failure" -> ToolInvocationFailed
           - "denied" -> ToolInvocationDenied, with the refusal's bounded fields
+          - "input_required" -> ToolInvocationInputRequired
           - other -> ToolInvocationRequested
         """
         event_type = event_type_for_status(status)

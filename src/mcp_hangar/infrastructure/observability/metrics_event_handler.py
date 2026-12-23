@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 
 from mcp_hangar import metrics as prometheus_metrics
 from mcp_hangar.domain.events import (
+    OUTCOME_SUCCESS,
     CapabilityViolationDetected,
     CircuitBreakerStateChanged,
     ConfigurationReloaded,
@@ -55,10 +56,14 @@ class McpServerMetrics:
 
     @property
     def success_rate(self) -> float:
-        """Calculate success rate percentage."""
-        if self.total_invocations == 0:
+        """Percentage of successes among the calls that succeeded or failed.
+
+        A call answered ``input_required`` did neither, so it does not count (#2431).
+        """
+        decided = self.successful_invocations + self.failed_invocations
+        if decided == 0:
             return 100.0
-        return (self.successful_invocations / self.total_invocations) * 100
+        return (self.successful_invocations / decided) * 100
 
     @property
     def average_latency_ms(self) -> float:
@@ -208,7 +213,8 @@ class MetricsEventHandler:
         """Handle tool invocation completed event."""
         metrics = self._metrics[event.mcp_server_id]
         metrics.total_invocations += 1
-        metrics.successful_invocations += 1
+        if event.outcome == OUTCOME_SUCCESS:
+            metrics.successful_invocations += 1
         metrics.total_duration_ms += event.duration_ms
         metrics.invocation_latencies.append(event.duration_ms)
 
@@ -223,6 +229,7 @@ class MetricsEventHandler:
             tool=event.tool_name,
             duration=duration_s,
             success=True,
+            answered=event.outcome,
         )
         prometheus_metrics.record_mcp_server_healthy(event.mcp_server_id, event.occurred_at)
 
