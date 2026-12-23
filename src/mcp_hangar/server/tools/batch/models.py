@@ -112,6 +112,10 @@ class CallSpec:
     #: The group member a retry must reach: the one that issued its state
     #: (#2313). Only that member is selected; None selects as the group does.
     pinned_member: str | None = None
+    #: The caller hands an upstream's ``InputRequiredResult`` on itself, or
+    #: answers for it: the front door's flat call (#2313). Any other caller has
+    #: no second round (#2426), and the call is reported as not completed (#2429).
+    relays_input_required: bool = False
 
     @property
     def input_responses(self) -> Any:
