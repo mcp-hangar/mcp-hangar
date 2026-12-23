@@ -32,7 +32,7 @@ from ..domain.value_objects.capabilities import McpServerCapabilities
 from ..domain.value_objects.config import MaxConsecutiveFailures
 from ..domain.value_objects.mcp_server import RESERVED_MCP_SERVER_IDS, reserved_mcp_server_id_message
 from ..domain.value_objects.peer_identity import PeerIdentity, max_connection_age
-from ..domain.value_objects.tool_digest import DigestEnforcement, ToolDigest
+from ..domain.value_objects.tool_digest import DigestEnforcement, DigestParts, ToolDigest
 from ..logging_config import get_logger
 from ..metrics import remove_group_series
 from ..response_limit import parse_max_response_bytes, resolve_max_response_bytes, set_default_max_response_bytes
@@ -1237,6 +1237,26 @@ def _pin_spelling(sha256: Any) -> str | None:
     return spelled.removeprefix("sha256:")
 
 
+#: The members of a three-digest pin, each required and no other allowed (ADR-033 §7).
+_PIN_MEMBERS = frozenset({"structure", "description", "annotations"})
+
+
+def _read_pin(tool_name: str, raw: Any, upstream: str | None) -> ToolDigest:
+    """The pin *raw* declares: a single SHA-256, or a mapping of three.
+
+    Raises:
+        ValueError: *raw* is neither.
+    """
+    if isinstance(raw, dict):
+        if raw.keys() != _PIN_MEMBERS:
+            raise ValueError(f"a pin mapping must have exactly the members {', '.join(sorted(_PIN_MEMBERS))}")
+        parts = DigestParts(**{member: _pin_spelling(value) or "" for member, value in raw.items()})
+        return ToolDigest(tool_name=tool_name, sha256=parts.sha256, upstream=upstream, parts=parts)
+    if not isinstance(raw, str):
+        raise ValueError("pin value must be a string sha256 or a mapping of three")
+    return ToolDigest(tool_name=tool_name, sha256=_pin_spelling(raw) or "", upstream=upstream)
+
+
 def _register_config_pins(
     tp_registry: Any,
     mcp_server_id: str,
@@ -1245,7 +1265,7 @@ def _register_config_pins(
     tenant_id: str | None,
     upstream: str | None = None,
 ) -> None:
-    """Register a `{tool_name: sha256}` pin block on the projection registry.
+    """Register a `{tool_name: pin}` block on the projection registry, each pin as `_read_pin` reads it.
 
     Shared by the all-tenants block (`tool_projection.pins`) and the per-tenant
     one (`tool_projection.tenant_overrides.<tenant>.pins`) so the two cannot
@@ -1277,18 +1297,18 @@ def _register_config_pins(
             f"Invalid tool_projection.{where} for '{mcp_server_id}': expected a mapping of tool name to "
             f"sha256 digest, got {type(pins).__name__}"
         )
-    for tool_name, sha256 in pins.items():
+    for tool_name, raw in pins.items():
         if not (isinstance(tool_name, str) and tool_name):
             continue
         try:
-            digest = ToolDigest(tool_name=tool_name, sha256=_pin_spelling(sha256) or "", upstream=upstream)
+            digest = _read_pin(tool_name, raw, upstream)
         except ValueError as e:
             logger.error(
                 "invalid_config_digest_pin",
                 mcp_server_id=mcp_server_id,
                 tool=tool_name,
                 tenant_id=tenant_id,
-                error=str(e) if isinstance(sha256, str) else "pin value must be a string sha256",
+                error=str(e),
                 effect="the tool is withheld under block until the pin is fixed",
             )
             digest = ToolDigest(tool_name=tool_name, sha256=_UNSATISFIABLE_PIN, upstream=upstream)
@@ -1548,7 +1568,7 @@ def _register_tool_projection_block(scope_id: str, tool_projection_config: Any) 
                 f"{', '.join(repr(mode.value) for mode in DigestEnforcement)}, got {enforcement_raw!r}"
             ) from None
 
-    # All-tenants digest pins: {tool_name: sha256}. The counterpart of
+    # All-tenants digest pins: {tool_name: sha256, or a mapping of three}. The counterpart of
     # `withdrawn:`, and the only pin that holds a caller carrying no tenant
     # identity -- which is every caller when auth is off (#902).
     # The upstream the pins were taken from (#1802): the pins hold only for a server

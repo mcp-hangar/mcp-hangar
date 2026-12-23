@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from mcp_hangar.domain.events import DigestMismatchEvent
-from mcp_hangar.domain.services.digest_computation import compute_tool_digest
+from mcp_hangar.domain.services.digest_computation import compute_digest_as, compute_tool_digest
 from mcp_hangar.domain.value_objects.tool_digest import (
     DigestEnforcement,
     DigestPolicy,
@@ -74,14 +74,15 @@ class DigestValidator:
                 observed.tool_name, observed.sha256, mcp_server_id, correlation_id, tenant_id
             )
 
+        observed_sha256 = compute_digest_as(expected.form, tool)
         moved = expected.upstream is not None and upstream != expected.upstream
-        if expected.sha256 == observed.sha256 and not moved:
+        if expected.sha256 == observed_sha256 and not moved:
             return DigestValidationResult(tool_name=observed.tool_name, valid=True, blocked=False, event=None)
 
         return self._handle_mismatch(
             tool_name=observed.tool_name,
             expected_digest=expected.sha256,
-            observed_digest=observed.sha256,
+            observed_digest=observed_sha256,
             mcp_server_id=mcp_server_id,
             correlation_id=correlation_id,
             tenant_id=tenant_id,

@@ -7,7 +7,7 @@ lived in the file's version control, if anywhere, and in no replica's log.
 Each time a configuration is applied -- at boot and on reload -- the pins it
 declares are compared with what the server's pin-ledger stream already says,
 and the differences are appended: a ``ToolPinRecorded`` for a pin that is new or
-whose digest or upstream binding changed (naming the digest it replaced), a
+whose digest, form or upstream binding changed (naming the digest it replaced), a
 ``ToolPinRevoked`` for one the log holds that the file no longer declares. An
 unchanged pin appends nothing, so a restart does not repeat the history.
 
@@ -23,18 +23,28 @@ file is the authority a pin comes from.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, NamedTuple
 
 from ...domain.contracts.event_store import NullEventStore
 from ...domain.events import ToolPinRecorded, ToolPinRevoked
 from ...domain.services.digest_computation import compute_digest_parts
+from ...domain.value_objects.tool_digest import PinForm
 from ...logging_config import get_logger
 from ...stream_ids import PIN_LEDGER, SEPARATOR, stream_id_for
 
 logger = get_logger(__name__)
 
-#: (tool, tenant or None) -> (sha256, upstream) as the ledger last recorded it.
-LedgerState = dict[tuple[str, str | None], tuple[str, str | None]]
+
+class HeldPin(NamedTuple):
+    """A pin as the ledger last recorded it. ``form`` says what ``sha256`` is a digest of."""
+
+    sha256: str
+    upstream: str | None
+    form: str = PinForm.LEGACY.value
+
+
+#: (tool, tenant or None) -> the pin the ledger holds.
+LedgerState = dict[tuple[str, str | None], HeldPin]
 
 
 @dataclass(frozen=True)
@@ -50,7 +60,7 @@ def ledger_state(events: list[Any]) -> LedgerState:
     state: LedgerState = {}
     for event in events:
         if isinstance(event, ToolPinRecorded):
-            state[(event.tool_name, event.tenant_id)] = (event.sha256, event.upstream)
+            state[(event.tool_name, event.tenant_id)] = HeldPin(event.sha256, event.upstream, event.form)
         elif isinstance(event, ToolPinRevoked):
             state.pop((event.tool_name, event.tenant_id), None)
     return state
@@ -81,11 +91,14 @@ def reconcile_pin_ledger(registry: Any, event_bus: Any) -> Reconciled:
         projections = {p.tool: p for p in registry.list_for_server(server)}
         for (tool, tenant_id), digest in sorted(wanted.items(), key=lambda item: (item[0][0], item[0][1] or "")):
             before = state.get((tool, tenant_id))
-            if before == (digest.sha256, digest.upstream):
+            if before == HeldPin(digest.sha256, digest.upstream, digest.form.value):
                 continue
-            structure = description = None
+            structure = description = annotations = None
             served = projections.get(tool)
-            if served is not None and served.digest.sha256 == digest.sha256:
+            if digest.parts is not None:
+                structure, description = digest.parts.structure, digest.parts.description
+                annotations = digest.parts.annotations
+            elif served is not None and served.digest.sha256 == digest.sha256:
                 structure, description = compute_digest_parts(served.schema)
             event_bus.publish(
                 ToolPinRecorded(
@@ -93,17 +106,21 @@ def reconcile_pin_ledger(registry: Any, event_bus: Any) -> Reconciled:
                     tool_name=tool,
                     sha256=digest.sha256,
                     tenant_id=tenant_id,
-                    previous_sha256=before[0] if before else None,
+                    previous_sha256=before.sha256 if before else None,
                     upstream=digest.upstream,
                     structure_sha256=structure,
                     description_sha256=description,
+                    annotations_sha256=annotations,
+                    form=digest.form.value,
                 )
             )
             recorded += 1
-        for (tool, tenant_id), (sha256, _upstream) in sorted(state.items(), key=lambda i: (i[0][0], i[0][1] or "")):
+        for (tool, tenant_id), held_pin in sorted(state.items(), key=lambda i: (i[0][0], i[0][1] or "")):
             if (tool, tenant_id) in wanted:
                 continue
-            event_bus.publish(ToolPinRevoked(mcp_server_id=server, tool_name=tool, sha256=sha256, tenant_id=tenant_id))
+            event_bus.publish(
+                ToolPinRevoked(mcp_server_id=server, tool_name=tool, sha256=held_pin.sha256, tenant_id=tenant_id)
+            )
             revoked += 1
     if recorded or revoked:
         logger.info("pin_ledger_reconciled", recorded=recorded, revoked=revoked)

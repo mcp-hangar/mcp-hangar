@@ -24,6 +24,8 @@ from __future__ import annotations
 from contextvars import ContextVar, Token
 from dataclasses import dataclass
 
+from mcp_hangar.domain.value_objects.tool_digest import PinForm
+
 
 @dataclass(frozen=True)
 class CurrentToolPin:
@@ -35,11 +37,13 @@ class CurrentToolPin:
         pinned_digest: 64-char hex SHA-256 the caller's tenant pinned this tool
             to (``ToolDigest.sha256``). This is the digest a resulting task is
             bound to and re-verified against on result retrieval.
+        form: The pin's form, which says what ``pinned_digest`` is a digest of.
     """
 
     mcp_server: str
     tool_name: str
     pinned_digest: str
+    form: PinForm = PinForm.LEGACY
 
 
 _current_tool_pin_var: ContextVar[CurrentToolPin | None] = ContextVar(

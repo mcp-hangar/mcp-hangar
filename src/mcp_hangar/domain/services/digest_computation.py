@@ -13,7 +13,7 @@ from typing import Any
 
 import jcs
 
-from mcp_hangar.domain.value_objects.tool_digest import ToolDigest
+from mcp_hangar.domain.value_objects.tool_digest import DigestParts, PinForm, ToolDigest
 
 
 def _is_meaningful(value: Any) -> bool:
@@ -82,3 +82,38 @@ def compute_digest_parts(tool: dict[str, Any]) -> tuple[str, str | None]:
         if isinstance(description, str) and _is_meaningful(description)
         else None,
     )
+
+
+def compute_three_digests(tool: dict[str, Any]) -> DigestParts:
+    """The three digests a three-digest pin holds (ADR-033 §2).
+
+    Unlike the whole digest, the structure tells an absent ``outputSchema`` from
+    ``{}``: "no output schema" and "the empty schema" promise different things.
+    A ``null`` member is an absent one. An absent description has the digest of
+    the empty string, and absent ``annotations`` that of ``{}``.
+
+    Raises:
+        ValueError: The tool has no name, or a value RFC 8785 cannot represent.
+        TypeError: The description is not a string.
+    """
+    name = tool.get("name")
+    if not isinstance(name, str) or not name:
+        raise ValueError("tool missing required string field 'name'")
+    description = tool.get("description")
+    if description is not None and not isinstance(description, str):
+        raise TypeError("tool description is not a string")
+    structure: dict[str, Any] = {"name": name}
+    structure.update({key: tool[key] for key in ("inputSchema", "outputSchema") if tool.get(key) is not None})
+    annotations = tool.get("annotations")
+    return DigestParts(
+        structure=hashlib.sha256(jcs.canonicalize(structure)).hexdigest(),
+        description=hashlib.sha256((description or "").encode("utf-8")).hexdigest(),
+        annotations=hashlib.sha256(jcs.canonicalize({} if annotations is None else annotations)).hexdigest(),
+    )
+
+
+def compute_digest_as(form: PinForm, tool: dict[str, Any]) -> str:
+    """The digest of *tool* to compare with the ``sha256`` of a pin of *form*."""
+    if form is PinForm.THREE_DIGEST:
+        return compute_three_digests(tool).sha256
+    return compute_tool_digest(tool).sha256
