@@ -256,8 +256,8 @@ def fresh_database(dsn: str) -> Iterator[Database]:
         admin.close()
 
 
-def seed_keys(database: Database, principals: list[str]) -> dict[str, str]:
-    """One API key per principal (`svc:<p>`) in the shared auth store; the raw keys by principal."""
+def seed_keys(database: Database, principals: list[str], tenants: dict[str, str] | None = None) -> dict[str, str]:
+    """One API key per principal (`svc:<p>`) in the shared auth store, in its tenant if *tenants* names one."""
     from mcp_hangar.auth.infrastructure.postgres_store import PostgresApiKeyStore
     from mcp_hangar.infrastructure.persistence.database_common import PostgresConfig, PostgresConnectionFactory
 
@@ -275,7 +275,9 @@ def seed_keys(database: Database, principals: list[str]) -> dict[str, str]:
     try:
         store = PostgresApiKeyStore(factory)
         store.initialize()
-        return {p: store.create_key(principal_id=f"svc:{p}", name=p) for p in principals}
+        return {
+            p: store.create_key(principal_id=f"svc:{p}", name=p, tenant_id=(tenants or {}).get(p)) for p in principals
+        }
     finally:
         factory.close()
 

@@ -240,7 +240,11 @@ def _gate_and_reason(event_type: str, data: dict[str, Any]) -> tuple[str, str]:
     if event_type == "ToolInvocationFailed":
         return "upstream_tls", PEER_KEY_REFUSAL
     if event_type == "DigestMismatchEvent":
-        return "digest_pin", f"digest differs from the pin; enforcement {data.get('enforcement', '')}"
+        reason = f"digest differs from the pin; enforcement {data.get('enforcement', '')}"
+        if isinstance(change := data.get("change"), dict):
+            what = f"{change.get('class') or 'no class'} ({change.get('reason')})"
+            reason += f"; {what}, {'refused' if data.get('refused') else 'served'}"
+        return "digest_pin", reason
     if event_type == "ToolApprovalDenied":
         return "approval", f"denied by {data.get('decided_by', '')}: {data.get('reason') or 'no reason given'}"
     if event_type == "ToolApprovalExpired":

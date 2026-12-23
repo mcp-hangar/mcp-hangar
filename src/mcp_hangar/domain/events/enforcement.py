@@ -311,6 +311,12 @@ class DigestMismatchEvent(DomainEvent):
         expected_upstream: The upstream identity the pin was bound to, when the
             mismatch is the upstream having changed (#1802); None otherwise.
         observed_upstream: The upstream identity that served the tool then.
+        refused: Whether the change is refused. None on an event older than the field.
+        change: What changed (ADR-033 §3): ``class``, ``reason`` and what it names,
+            ``screen_version``, and the three digests ``expected`` and ``observed``.
+            The class of a single-digest or unreadable pin is None, and the reason says
+            which it is. Holds text the upstream wrote: a sink escapes it, and it
+            goes to no client.
     """
 
     mcp_server_id: str
@@ -323,6 +329,8 @@ class DigestMismatchEvent(DomainEvent):
     schema_version: int = 1
     expected_upstream: str | None = None
     observed_upstream: str | None = None
+    refused: bool | None = None
+    change: dict[str, Any] | None = None
 
 
 @dataclass
