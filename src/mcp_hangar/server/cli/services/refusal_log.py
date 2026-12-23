@@ -91,6 +91,8 @@ def read_pin_history(db_path: Path, tool: str, *, server: str | None = None) -> 
             continue
         if server is not None and data.get("mcp_server_id") != server:
             continue
+        if data.get("approved_definition") is not None:
+            continue  # it adds the approved text and changes no pin (#2445)
         occurred = data.get("occurred_at")
         recorded = event_type == "ToolPinRecorded"
         history.append(
