@@ -100,7 +100,7 @@ class TestAFailedStart:
         with (
             patch(GET_LAUNCHER, return_value=_launcher(client)),
             patch(LOGGER) as log,
-            pytest.raises(McpServerStartError, match="handshake refused"),
+            pytest.raises(McpServerStartError, match="the server answered with an error"),
         ):
             server.ensure_ready()
 

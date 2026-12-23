@@ -121,7 +121,7 @@ class TestAFailedStdioStart:
         created = _recording(server)
         try:
             for _ in range(FAILED_STARTS):
-                with pytest.raises(McpServerStartError, match="handshake refused"):
+                with pytest.raises(McpServerStartError, match="the server answered with an error"):
                     server.ensure_ready()
 
             assert len(created) == FAILED_STARTS
@@ -175,7 +175,7 @@ class TestARestart:
         server._state = McpServerState.DEGRADED
 
         with patch(GET_LAUNCHER, return_value=_launcher(attempt)):
-            with pytest.raises(McpServerStartError, match="handshake refused"):
+            with pytest.raises(McpServerStartError, match="the server answered with an error"):
                 server.ensure_ready()
 
         held.close.assert_called_once()
@@ -259,7 +259,7 @@ class TestClosingIsSafe:
         client.close.side_effect = RuntimeError("close failed")
 
         with patch(GET_LAUNCHER, return_value=_launcher(client)):
-            with pytest.raises(McpServerStartError, match="handshake refused"):
+            with pytest.raises(McpServerStartError, match="the server answered with an error"):
                 _server().ensure_ready()
 
         client.close.assert_called_once()
@@ -355,7 +355,7 @@ class TestADeadServer:
         server = _server(max_consecutive_failures=3)
 
         with patch(GET_LAUNCHER, return_value=_launcher(client)):
-            with pytest.raises(McpServerStartError, match="handshake refused"):
+            with pytest.raises(McpServerStartError, match="the server answered with an error"):
                 server.ensure_ready()
 
         assert server.state is McpServerState.DEAD
@@ -370,7 +370,7 @@ class TestADeadServer:
 
         # The backoff a call waits out before reviving a DEAD server is not this test's.
         with patch(GET_LAUNCHER, return_value=launcher), patch.object(server.health, "can_retry", return_value=True):
-            with pytest.raises(McpServerStartError, match="handshake refused"):
+            with pytest.raises(McpServerStartError, match="the server answered with an error"):
                 server.ensure_ready()
             assert server.dead_reason_snapshot == DEAD_START_FAILED
 
