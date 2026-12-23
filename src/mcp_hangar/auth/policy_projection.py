@@ -105,6 +105,7 @@ def apply_stored_policy(
     *,
     stamp: str | None = None,
     stamp_now: str | None = None,
+    superseded: bool = False,
 ) -> None:
     """Enforce a stored policy, keeping the approval gate of an older row that cannot carry one (#915).
 
@@ -115,6 +116,10 @@ def apply_stored_policy(
     would with no row. A row that names no server, written before rows were
     stamped or for an id no server held, may only narrow what the file
     declares for the id. So may a group's row, which names no server (#2337).
+
+    A *superseded* row is an earlier server's: a new one was created over REST
+    under its id since (#2237). It is skipped where the file declares no server
+    under the id. Where the file does, *stamp* decides as above.
     """
     declared = resolver.declared_policy(scope, target_id)
     if scope in _SERVER_SCOPES and stamp is not None and stamp_now is not None and stamp != stamp_now:
@@ -125,6 +130,10 @@ def apply_stored_policy(
             target_id=target_id,
             detail="the row was written for an earlier server under this id and stays stored for a replica running it",
         )
+        return
+    if superseded and scope in _SERVER_SCOPES and stamp_now is None:
+        resolver.clear_stored_policy(scope, target_id)
+        logger.info("tap_stored_policy_skipped_as_superseded", scope=scope, target_id=target_id)
         return
     if stamp is None and declared is not None:
         # The merge keeps the file's approval list, so nothing is carried after it.
@@ -188,6 +197,7 @@ class ToolAccessPolicyProjection:
         try:
             stored = self._tap_store.get_policy(event.scope, event.target_id)
             stamp = self._tap_store.get_server_stamp(event.scope, event.target_id) if stored is not None else None
+            superseded = stored is not None and self._tap_store.is_superseded(event.scope, event.target_id)
         except Exception as error:  # noqa: BLE001 -- fault-barrier: one unreadable row must not stall the tail
             logger.warning(
                 "tool_access_policy_row_unreadable",
@@ -210,5 +220,6 @@ class ToolAccessPolicyProjection:
             stored,
             stamp=stamp,
             stamp_now=declared_row_stamp(event.scope, event.target_id),
+            superseded=superseded,
         )
         logger.info("tool_access_policy_applied", scope=event.scope, target_id=event.target_id)

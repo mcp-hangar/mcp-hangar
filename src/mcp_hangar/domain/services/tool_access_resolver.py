@@ -213,6 +213,11 @@ class ToolAccessResolver:
         # key no stored policy holds is not the clear's to change (#2178).
         self._stored_keys: dict[tuple[str, Any], ToolAccessPolicy | None] = {}
 
+        # The servers only this process knows as new under their id: hot-loaded,
+        # or made over REST where the policy store does not hold the fleet
+        # (#2237). A replay leaves their policy as it is here.
+        self._new_here: set[str] = set()
+
         # Topology mode controls what happens when caller has no identity
         # (member_id is None and no group context).
         # See module-level TopologyMode for semantics.
@@ -330,6 +335,21 @@ class ToolAccessResolver:
             if declared is not None:
                 self._config_keys[table].add(key)
             return True
+
+    def start_new_server(self, mcp_server_id: str) -> None:
+        """Take back the stored policy of an earlier server, for a new one only this process knows is new (#2237).
+
+        Until `remove_mcp_server_policy` retires the server, a replay does not
+        put a row written for a server back on it: see `is_new_here`.
+        """
+        with self._lock:
+            self._new_here.add(mcp_server_id)
+            self.clear_stored_policy("provider", mcp_server_id)
+
+    def is_new_here(self, mcp_server_id: str) -> bool:
+        """Whether `start_new_server` was called for the server and it was not removed since (#2237)."""
+        with self._lock:
+            return mcp_server_id in self._new_here
 
     def _write_default_kind(self, table: str, key: Any, policy: ToolAccessPolicy) -> None:
         """Write through the public setter of *table*, so the cache is invalidated by its rule."""
@@ -498,6 +518,7 @@ class ToolAccessResolver:
             mcp_server_id: McpServer identifier.
         """
         with self._lock:
+            self._new_here.discard(mcp_server_id)
             for key in [k for k in self._mcp_server_policies if k[0] == mcp_server_id]:
                 self._mcp_server_policies.pop(key, None)
                 self._config_keys["mcp_server"].discard(key)

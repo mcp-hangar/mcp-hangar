@@ -76,6 +76,8 @@ REGISTRATION_API = frozenset(
         "set_stored_policy",
         "set_topology_mode",
         "topology_mode",
+        "is_new_here",  # which rows a replay registers (#2237); it reads no policy
+        "start_new_server",
     }
 )
 
