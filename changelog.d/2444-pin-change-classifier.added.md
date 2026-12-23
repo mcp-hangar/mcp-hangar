@@ -1,0 +1,1 @@
+**core:** a classifier that names what a change to a pinned tool is: another upstream, a structural change, a description change with a new cue, or a plain one, each with its reason (ADR-033). Nothing calls it yet, so no pin behaves differently.

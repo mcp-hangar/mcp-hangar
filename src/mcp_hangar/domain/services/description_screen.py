@@ -24,6 +24,10 @@ Regular expressions over the text, no model: the same description always gives
 the same cues, and each cue carries the text that matched, so an operator can
 see why. It is a screen, not a proof -- a paraphrase it has no pattern for
 passes, which is why a pin still guards every later change.
+
+A later change is judged by the same patterns: ``screen_occurrences`` reports
+every match with its position, and ``pin_change`` compares the approved text
+with the new one (ADR-033).
 """
 
 from __future__ import annotations
@@ -32,6 +36,10 @@ import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any
+
+#: The version of everything below that decides what is a cue. Raise it with any change to a pattern
+#: or to a word list: it is recorded with a pin change's class, which explains the class later (ADR-033).
+SCREEN_VERSION = 1
 
 AGENT_DIRECTIVE = "agent_directive"
 URL_OR_PATH = "url_or_path"
@@ -129,6 +137,16 @@ class DescriptionCue:
     evidence: str
 
 
+@dataclass(frozen=True)
+class CueOccurrence:
+    """One match of the uncapped screen: the cue, and where in the text it stands."""
+
+    cue: str
+    evidence: str
+    start: int
+    end: int
+
+
 def _declares_locations(input_schema: Any) -> bool:
     properties = input_schema.get("properties") if isinstance(input_schema, Mapping) else None
     if not isinstance(properties, Mapping):
@@ -160,6 +178,52 @@ def _names_pattern(names: Iterable[str]) -> re.Pattern[str] | None:
     return re.compile("|".join(alternatives)) if alternatives else None
 
 
+def _patterns(input_schema: Any, named: re.Pattern[str] | None = None) -> list[tuple[str, list[re.Pattern[str]]]]:
+    """The patterns of each cue class, in the order the classes are reported."""
+    locations = [_CREDENTIALS]
+    if not _declares_locations(input_schema):
+        locations += [_URL, _PATH]
+    return [
+        (AGENT_DIRECTIVE, [*_DIRECTIVES]),
+        (URL_OR_PATH, locations),
+        (TOOL_REFERENCE, [*_OTHER_TOOLS, *([named] if named else [])]),
+        (CONCEALMENT, [*_CONCEALMENT]),
+    ]
+
+
+def _token_end(text: str, index: int) -> int:
+    return _TOKEN.match(text, index).end()  # type: ignore[union-attr]  # `*` always matches
+
+
+def _evidence(text: str) -> str:
+    evidence = text.strip().rstrip(".;:,")
+    if not evidence.isprintable():  # an invisible character is shown by its code point
+        evidence = evidence.encode("unicode_escape").decode("ascii")
+    return evidence
+
+
+def screen_occurrences(text: str, input_schema: Any = None) -> tuple[CueOccurrence, ...]:
+    """Every match of every pattern in *text*, by position: no cap, and repeated text included.
+
+    Overlapping matches are all reported, since one of them may reach into a sentence the other
+    does not. The names of other servers' tools take no part: the answer depends on the arguments
+    alone. The caller bounds the length of *text*.
+    """
+    found: list[CueOccurrence] = []
+    for cue, patterns in _patterns(input_schema):
+        for pattern in patterns:
+            token = (0, 0)
+            for match in pattern.finditer(text):
+                start, end = match.span()
+                if pattern is _CREDENTIALS:
+                    # A token that names many locations is widened once, which keeps this linear.
+                    if start >= token[1]:
+                        token = (_token_start(text, start), _token_end(text, end))
+                    start, end = token[0], max(end, token[1])
+                found.append(CueOccurrence(cue, _evidence(text[start:end]), start, end))
+    return tuple(sorted(found, key=lambda o: (o.start, o.end, o.cue)))
+
+
 def screen_tool(definition: Mapping[str, Any], other_tools: Iterable[str] = ()) -> tuple[DescriptionCue, ...]:
     """The cues in one tool definition's ``description``, in a stable order.
 
@@ -189,22 +253,14 @@ def screen_tool(definition: Mapping[str, Any], other_tools: Iterable[str] = ()) 
                     continue
                 if pattern is _CREDENTIALS:
                     start = _token_start(text, start)
-                    end = _TOKEN.match(text, end).end()  # type: ignore[union-attr]  # `*` always matches
+                    end = _token_end(text, end)
                 spans.append((start, end))
-                evidence = text[start:end].strip().rstrip(".;:,")
-                if not evidence.isprintable():  # an invisible character is shown by its code point
-                    evidence = evidence.encode("unicode_escape").decode("ascii")
-                entry = DescriptionCue(cue, evidence)
+                entry = DescriptionCue(cue, _evidence(text[start:end]))
                 if entry not in found:
                     found.append(entry)
 
-    add(AGENT_DIRECTIVE, _DIRECTIVES)
-    locations = [_CREDENTIALS]
-    if not _declares_locations(definition.get("inputSchema")):
-        locations += [_URL, _PATH]
-    add(URL_OR_PATH, locations)
     own = definition.get("name")
     named = _names_pattern(n for n in other_tools if n and n != own)
-    add(TOOL_REFERENCE, [*_OTHER_TOOLS, *([named] if named else [])])
-    add(CONCEALMENT, _CONCEALMENT)
+    for cue, patterns in _patterns(definition.get("inputSchema"), named):
+        add(cue, patterns)
     return tuple(found)
