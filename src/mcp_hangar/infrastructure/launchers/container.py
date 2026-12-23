@@ -61,6 +61,16 @@ class ContainerConfig:
     mcp_server_id: str | None = None  # McpServer identity for container discovery
 
 
+def _loggable(cmd: list[str]) -> str:
+    """*cmd* as the log may show it: each ``-e NAME=value`` as ``-e NAME`` (#2467).
+
+    The log redaction knows a secret by its key or its format, and sees neither
+    in one string with a plain value in it.
+    """
+    options = [""] + cmd[:-1]
+    return " ".join(arg.partition("=")[0] if option == "-e" else arg for option, arg in zip(options, cmd, strict=True))
+
+
 class ContainerLauncher(McpServerLauncher):
     """
     Unified launcher for Docker/Podman containers.
@@ -491,7 +501,7 @@ class ContainerLauncher(McpServerLauncher):
 
         # Log launch
         logger.info(f"Launching container [{self._runtime}]: {image}")
-        logger.info(f"Container full command: {' '.join(cmd)}")
+        logger.info(f"Container full command: {_loggable(cmd)}")
 
         try:
             inherit_stderr = os.getenv("MCP_CONTAINER_INHERIT_STDERR", "").strip().lower() in {
