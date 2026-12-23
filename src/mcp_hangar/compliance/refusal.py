@@ -18,6 +18,10 @@ from mcp_hangar.observability.conventions import L7, Gate
 #: The event type of a call Hangar refused before it reached the upstream.
 TOOL_INVOCATION_DENIED = "ToolInvocationDenied"
 
+#: The event type of a call the upstream answered with a question, a SEP-2322
+#: ``InputRequiredResult`` (#2431): not a completed call, and not a failed one.
+TOOL_INVOCATION_INPUT_REQUIRED = "ToolInvocationInputRequired"
+
 #: (convention key, key in ``AuditRecord.data`` and JSON lines, key in CEF, LEEF and syslog).
 REFUSAL_FIELDS: tuple[tuple[str, str, str], ...] = (
     (Gate.NAME, "gate", "gate"),
@@ -112,6 +116,8 @@ def event_type_for_status(status: str) -> str:
         return "ToolInvocationFailed"
     if status == "denied":
         return TOOL_INVOCATION_DENIED
+    if status == "input_required":
+        return TOOL_INVOCATION_INPUT_REQUIRED
     return "ToolInvocationRequested"
 
 

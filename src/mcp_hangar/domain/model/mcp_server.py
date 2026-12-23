@@ -27,6 +27,8 @@ from ..contracts.metrics_publisher import IMetricsPublisher, get_default_metrics
 from ..contracts.startup_observer import get_startup_observer
 from ..events import (
     DEGRADED_BY_HEALTH_CHECKS,
+    OUTCOME_INPUT_REQUIRED,
+    OUTCOME_SUCCESS,
     STOPPED_BY_GIVING_UP,
     CapabilityViolationDetected,
     DomainEvent,
@@ -2470,7 +2472,9 @@ class McpServer(AggregateRoot):
                     },
                 )
 
-            # Success
+            # Answered. A question is an answer too: it counts for the server's
+            # health, and only the event's outcome tells it from a result (#2431).
+            asks = isinstance(result, dict) and result.get("resultType") == "input_required"
             duration_ms = (time.time() - start_time) * 1000
             self._health.record_success()
             self._last_used = time.time()
@@ -2486,6 +2490,7 @@ class McpServer(AggregateRoot):
                     logical_target=logical_target,
                     upstream_peer_spki=_served_peer_spki(client),
                     declared_key_issuance=self._declared_key_issuance(),
+                    outcome=OUTCOME_INPUT_REQUIRED if asks else OUTCOME_SUCCESS,
                 )
             )
 

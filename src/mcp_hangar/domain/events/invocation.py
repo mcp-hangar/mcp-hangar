@@ -3,10 +3,15 @@
 """Tool-invocation events."""
 
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Final
 
 from ..value_objects.compat import accepts_legacy_provider_id
 from .base import DomainEvent
+
+#: The outcomes of a ``ToolInvocationCompleted``. The metric's ``status`` label
+#: and the audit export's ``status`` carry these values as they are.
+OUTCOME_SUCCESS: Final = "success"
+OUTCOME_INPUT_REQUIRED: Final = "input_required"
 
 # Tool Invocation Events
 
@@ -59,7 +64,9 @@ class ToolInvocationRequested(DomainEvent):
 @accepts_legacy_provider_id
 @dataclass
 class ToolInvocationCompleted(DomainEvent):
-    """Published when a tool invocation completes successfully.
+    """Published when the upstream answered a tool invocation without an error.
+
+    ``outcome`` says whether the answer is the tool's result or a question.
 
     ``mcp_server_id`` is the server that ran the call: for a group call, the
     selected member. ``logical_target`` is what the caller named -- the group
@@ -82,6 +89,10 @@ class ToolInvocationCompleted(DomainEvent):
     #: configuration declares it (ADR-030 §2, §6); None when it declares none.
     #: A declaration, never a verification.
     declared_key_issuance: str | None = None
+    #: ``success``, or ``input_required`` when the upstream answered with a
+    #: SEP-2322 ``InputRequiredResult``: neither a completed call nor a failed
+    #: one (#2431). An event persisted before the field reads as ``success``.
+    outcome: str = OUTCOME_SUCCESS
 
 
 @accepts_legacy_provider_id
