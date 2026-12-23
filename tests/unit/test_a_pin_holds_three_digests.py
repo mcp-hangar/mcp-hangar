@@ -531,7 +531,7 @@ class TestATaskIsReverifiedInTheFormOfItsPin:
         pipeline = Mock(gate_note=None)
         pipeline.call.mcp_server, pipeline.call.tool = SERVER, TOOL
         refusal = BatchExecutor()._enforce_digest_pin(
-            pipeline, registry.resolve(SERVER, TOOL), pin, DigestEnforcement.BLOCK
+            pipeline, registry.resolve(SERVER, TOOL), SERVER, pin, registry.pin_policy(SERVER, pin)
         )
         assert refusal is None
 

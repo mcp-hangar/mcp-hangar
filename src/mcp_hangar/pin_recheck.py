@@ -29,11 +29,11 @@ catalogue it serves from, so it is not gated on the lease.
 
 import threading
 from collections.abc import Callable, Mapping
+from functools import partial
 from typing import Any
 
 from .application.read_models.tool_projection import get_tool_projection_registry
 from .domain.services.digest_validator import DigestValidator
-from .domain.value_objects.tool_digest import DigestPolicy, DigestUnknownPolicy
 from .errors import bounded_error_type
 from .gc import _join_thread
 from .infrastructure.event_bus import get_event_bus
@@ -105,7 +105,7 @@ class PinRecheckWorker:
         self._registry = registry
         # Mismatches already published, so a drift is reported once and not
         # every pass. The worker's thread and the change listener touch it.
-        self._reported: set[tuple[str, str, str, str | None, str]] = set()
+        self._reported: set[tuple[str, str, str, str | None, str, str | None]] = set()
         self._reported_lock = threading.Lock()
         self.running = False
         self._stopped = threading.Event()
@@ -190,6 +190,10 @@ class PinRecheckWorker:
                     error_type=bounded_error_type(type(exc).__qualname__),
                 )
 
+    def _upstream_of(self, server_id: str) -> str | None:
+        server = self._servers.get(server_id)
+        return None if server is None else server.upstream_identity()
+
     def _report(self, registry: Any, server_id: str, pins: list[tuple[str, str, str | None, Any]]) -> None:
         """Publish the mismatch event once for each pin of *server_id* that its projection no longer matches."""
         projections = {projection.tool: projection for projection in registry.list_for_server(server_id)}
@@ -198,25 +202,36 @@ class PinRecheckWorker:
             if projection is None:
                 continue
             observed = projection.digest_as(pin.form)
-            key = (server_id, scope, tool, tenant_id, observed)
+            upstream = self._upstream_of(server_id) if pin.upstream is not None else None
+            key = (server_id, scope, tool, tenant_id, observed, upstream)
             with self._reported_lock:
-                if observed == pin.sha256:
+                if (observed, upstream) == (pin.sha256, pin.upstream):
                     self._reported = {k for k in self._reported if k[:4] != key[:4]}
                     continue
                 if key in self._reported:
                     continue
                 self._reported.add(key)
-            enforcement = registry.digest_enforcement(scope)
-            result = DigestValidator(
-                DigestPolicy(enforcement=enforcement, unknown=DigestUnknownPolicy.BLOCK, allowlist=frozenset({pin}))
-            ).validate_tool(projection.schema, server_id, RECHECK_CORRELATION_ID, tenant_id=tenant_id)
+            policy = registry.pin_policy(scope, pin)
+            event = (
+                DigestValidator(policy)
+                .validate_tool(
+                    projection.schema,
+                    server_id,
+                    RECHECK_CORRELATION_ID,
+                    tenant_id=tenant_id,
+                    upstream=upstream,
+                    approved=partial(registry.approved, scope, pin),
+                )
+                .event
+            )
             logger.warning(
                 "tool_digest_pin_drift_detected",
                 mcp_server_id=server_id,
                 scope_id=scope,
                 tool=tool,
                 tenant_id=tenant_id,
-                enforcement=enforcement.value,
+                enforcement=policy.enforcement.value,
+                change_class=event.change["class"] if event is not None and event.change else None,
             )
-            if result.event is not None:
-                self._event_bus.publish(result.event)
+            if event is not None:
+                self._event_bus.publish(event)

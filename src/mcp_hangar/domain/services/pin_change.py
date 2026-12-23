@@ -18,7 +18,7 @@ from __future__ import annotations
 import hashlib
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any, Protocol
 
@@ -87,6 +87,7 @@ class PinChange:
         subject: ``description``, ``annotations.title`` or the annotation's name.
         cue: The cue class of a new cue.
         evidence: The text that cue matched.
+        cues: Every class of new cue in that text, with the first text each matched.
         old: The approved value of an annotation as JSON, or the pin's upstream. None when absent.
         new: The served value of an annotation as JSON, or the serving upstream. None when absent.
         screen_version: The version of the screen that judged it.
@@ -97,6 +98,7 @@ class PinChange:
     subject: str | None = None
     cue: str | None = None
     evidence: str | None = None
+    cues: tuple[tuple[str, str], ...] = field(default=(), compare=False)
     old: str | None = None
     new: str | None = None
     screen_version: int = SCREEN_VERSION
@@ -193,15 +195,20 @@ def _judge_text(subject: str, approved: str | None, text: str, input_schema: Any
     if max(len(_utf8(approved)), len(_utf8(text))) > MAX_SCREENED_TEXT_BYTES:
         return PinChange(PinChangeClass.DESCRIPTION_CUE, PinChangeCause.TEXT_TOO_LONG, subject=subject)
     known = {(cue.cue, run) for cue, run in _cues_with_sentences(approved, input_schema)}
+    new: dict[str, str] = {}
     for cue, run in _cues_with_sentences(text, input_schema):
         if (cue.cue, run) not in known:
-            return PinChange(
-                PinChangeClass.DESCRIPTION_CUE,
-                PinChangeCause.NEW_CUE,
-                subject=subject,
-                cue=cue.cue,
-                evidence=cue.evidence,
-            )
+            new.setdefault(cue.cue, cue.evidence)
+    if new:
+        cues = tuple(new.items())
+        return PinChange(
+            PinChangeClass.DESCRIPTION_CUE,
+            PinChangeCause.NEW_CUE,
+            subject=subject,
+            cue=cues[0][0],
+            evidence=cues[0][1],
+            cues=cues,
+        )
     return PinChange(PinChangeClass.DESCRIPTION_PLAIN, PinChangeCause.NO_NEW_CUE, subject=subject)
 
 

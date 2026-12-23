@@ -1123,6 +1123,15 @@ def record_gate_decision(
         logger.debug("gate_event_failed", gate=name)
 
 
+def record_pin_change_class(change_class: str) -> None:
+    """Set how the called tool changed from its pin on the ambient call span (ADR-033 §3). Never raises."""
+    try:
+        if (span := _ambient_span()) is not None:
+            span.set_attribute(Gate.PIN_CHANGE_CLASS, change_class)
+    except Exception:  # noqa: BLE001 -- fault barrier: telemetry must not break a gate
+        logger.debug("pin_change_class_not_recorded")
+
+
 def record_route(backend: str | None, reason: str) -> None:
     """Set which backend the call went to, and why, on the ambient `batch.call.<tool>` span (#1286).
 

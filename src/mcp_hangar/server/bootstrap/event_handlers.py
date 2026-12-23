@@ -85,8 +85,11 @@ def subscribe_tool_projection(event_bus: EventBus, repository: IMcpServerReposit
     one again restores its last entries: see `subscribe_tool_projection_restore`,
     which has to be subscribed later.
     """
+    from ...application.read_models.tool_projection import set_pin_sources
     from ..tools.batch.executor import owners_by_member
 
+    # The class of a change depends on the text the pin approved (ADR-033 §3).
+    set_pin_sources(lambda: event_bus.event_store)
     tool_projection_handler = ToolProjectionPopulationHandler(
         repository=repository,
         event_bus=event_bus,
