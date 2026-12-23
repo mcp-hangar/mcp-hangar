@@ -20,9 +20,16 @@ import typer
 import yaml
 from rich.console import Console
 
+from ....domain.config_model import HangarConfigModel, build_config_model
 from ....domain.exceptions import ConfigurationError
 from ....pin_recheck import pin_recheck_interval_s
-from ....server.config import _max_consecutive_failures, build_config, check_process_config
+from ....server.config import (
+    LoadedConfig,
+    _interpolate_env_vars,
+    _max_consecutive_failures,
+    build_config,
+    check_process_config,
+)
 from ....server.config_schema import validate_config
 from ..config_path import DEFAULT_RULE_HELP, resolve_config_path
 
@@ -34,8 +41,8 @@ def _value_problems(config: dict) -> list[str]:
     `max_consecutive_failures: 500` passed `config check` and then refused the
     gateway. These run the checks the boot and a reload run: the process-wide
     sections, then the `mcp_servers` section built the way a reload builds it,
-    which stages everything and puts nothing in force. A value the loader only
-    warns about and defaults is not a refusal and is not reported here.
+    which stages everything and puts nothing in force. A value in an untyped
+    section that the loader only warns about and defaults is not reported here.
     """
     problems: list[str] = []
 
@@ -57,6 +64,27 @@ def _value_problems(config: dict) -> list[str]:
     return problems
 
 
+def _problems(raw: dict) -> tuple[list[str], list[str], list[str]]:
+    """What is wrong with *raw*: keys nothing reads, values the boot refuses, values 2.x only warns about.
+
+    `${VAR}` is resolved first, as the boot does, and every unset one is reported.
+    While one is unset only key names and the typed sections are checked: the other
+    readers would take the placeholder for the value.
+    """
+    interpolated: set = set()
+    unresolved: dict = {}
+    config = _interpolate_env_vars(raw, interpolated=interpolated, unresolved=unresolved)
+    placeholders = {".".join(map(str, path)): message for path, message in unresolved.items()}
+
+    built = build_config_model(config, interpolated=interpolated)
+    found = [problem for problem in built.problems if problem.path not in placeholders]
+    unknown = validate_config(config) + [str(p) for p in found if p.unknown_key and not p.refuses]
+    refused = [f"{path}: {message}" for path, message in placeholders.items()] + [str(p) for p in found if p.refuses]
+    if not unresolved:
+        refused += _value_problems(LoadedConfig(config, built.model or HangarConfigModel()))
+    return unknown, refused, [str(p) for p in found if not p.unknown_key and not p.refuses]
+
+
 app = typer.Typer(name="config", help="Inspect and validate configuration")
 
 console = Console()
@@ -70,7 +98,9 @@ def check_command(
         typer.Argument(help="Path to config.yaml. " + DEFAULT_RULE_HELP),
     ] = None,  # type: ignore[assignment]
 ) -> None:
-    """Report configuration keys that nothing reads and values the boot refuses.
+    """Report configuration keys that nothing reads and values the boot refuses or warns about.
+
+    Resolves ${VAR} as the boot does, so run it with the gateway's environment.
 
     Exit code 0 = every key is known and every checked value is accepted, 1 = not, 2 = the file is
     missing or is not YAML.
@@ -92,10 +122,9 @@ def check_command(
         console.print(f"[red]{path} does not contain a configuration mapping.[/red]")
         raise typer.Exit(2)
 
-    problems = validate_config(config)
-    value_problems = _value_problems(config)
+    problems, value_problems, kept = _problems(config)
 
-    if not problems and not value_problems:
+    if not problems and not value_problems and not kept:
         console.print(f"[green]OK[/green] {path}: every key is one Hangar reads and every checked value is accepted.")
         return
 
@@ -110,5 +139,9 @@ def check_command(
     if value_problems:
         console.print(f"[red]FAIL[/red] {path}: {len(value_problems)} value(s) the gateway refuses at boot:\n")
         for problem in value_problems:
+            console.print(f"  {problem}")
+    if kept:
+        console.print(f"[red]FAIL[/red] {path}: {len(kept)} value(s) 2.x reads as before and 3.0.0 refuses:\n")
+        for problem in kept:
             console.print(f"  {problem}")
     raise typer.Exit(1)

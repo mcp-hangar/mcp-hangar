@@ -305,23 +305,29 @@ def test_a_get_stream_event_over_the_limit_is_dropped_and_the_stream_goes_on() -
 
 def test_the_default_is_32_mib() -> None:
     assert DEFAULT_MAX_RESPONSE_BYTES == 32 * 1024 * 1024
-    assert resolve_max_response_bytes({}, env={}) == DEFAULT_MAX_RESPONSE_BYTES
+    assert resolve_max_response_bytes(None, env={}) == DEFAULT_MAX_RESPONSE_BYTES
 
 
 def test_the_file_sets_the_process_limit() -> None:
-    assert resolve_max_response_bytes({"execution": {"max_response_bytes": 5000}}, env={}) == 5000
+    assert resolve_max_response_bytes(5000, env={}) == 5000
 
 
 def test_the_environment_beats_the_file() -> None:
-    config = {"execution": {"max_response_bytes": 5000}}
-
-    assert resolve_max_response_bytes(config, env={"MCP_MAX_RESPONSE_BYTES": "7000"}) == 7000
+    assert resolve_max_response_bytes(5000, env={"MCP_MAX_RESPONSE_BYTES": "7000"}) == 7000
 
 
 @pytest.mark.parametrize("bad", [0, -1, True, "lots", 1.5])
-def test_an_invalid_limit_is_refused_not_defaulted(bad: object) -> None:
-    with pytest.raises(ValueError, match="positive whole number of bytes"):
-        resolve_max_response_bytes({"execution": {"max_response_bytes": bad}}, env={})
+def test_an_invalid_limit_is_refused_not_defaulted(bad: object, monkeypatch: pytest.MonkeyPatch) -> None:
+    from mcp_hangar.server.config import check_process_config
+
+    monkeypatch.delenv("MCP_MAX_RESPONSE_BYTES", raising=False)
+    with pytest.raises(ConfigurationError, match=r"execution\.max_response_bytes: "):
+        check_process_config({"execution": {"max_response_bytes": bad}})
+
+
+def test_an_invalid_environment_limit_is_refused() -> None:
+    with pytest.raises(ValueError, match="Invalid MCP_MAX_RESPONSE_BYTES .* positive whole number of bytes"):
+        resolve_max_response_bytes(5000, env={"MCP_MAX_RESPONSE_BYTES": "lots"})
 
 
 def test_startup_applies_the_limit_once_reading_the_environment_then(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -343,6 +349,7 @@ def test_an_invalid_process_limit_refuses_the_config(monkeypatch: pytest.MonkeyP
 
 
 def test_both_keys_are_known_to_the_schema() -> None:
+    from mcp_hangar.domain.config_model import build_config_model
     from mcp_hangar.server.config_schema import validate_config
 
     config = {
@@ -351,6 +358,7 @@ def test_both_keys_are_known_to_the_schema() -> None:
     }
 
     assert validate_config(config) == []
+    assert build_config_model(config).problems == ()
 
 
 def test_a_servers_own_limit_reaches_its_client() -> None:

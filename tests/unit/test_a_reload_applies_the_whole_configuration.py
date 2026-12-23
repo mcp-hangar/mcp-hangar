@@ -250,7 +250,7 @@ class TestABadSectionChangesNothing:
             ({"resource_links": {"max_per_tenant": 0}}, "resource_links.max_per_tenant"),
             ({"headers": {"param_validation": {"required": "yes"}}}, "headers.param_validation.required"),
             ({"interceptors": {"validators": [{"type": "no_such_validator"}]}}, "interceptors.validators"),
-            ({"execution": {"max_concurrency": "many"}}, "concurrency limit"),
+            ({"execution": {"max_concurrency": "many"}}, "execution.max_concurrency"),
             ({"tool_access": {"mode": "front-door"}}, "tool_access.mode"),
         ],
         ids=["resource_links", "param_validation", "interceptors", "execution", "tool_access"],
