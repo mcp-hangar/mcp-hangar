@@ -12,11 +12,19 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, ClassVar
 
-from mcp_hangar.domain.contracts.event_store import AppendResult, ConcurrencyError, IEventStore
+from mcp_hangar.domain.contracts.event_store import (
+    AppendResult,
+    ConcurrencyError,
+    IEventStore,
+    TailCursor,
+    TailedEvent,
+)
 from mcp_hangar.domain.events import DomainEvent
 from mcp_hangar.domain.exceptions import CompactionError
+from mcp_hangar.infrastructure.persistence.event_origin import origin_metadata, origin_traceparent
 from mcp_hangar.infrastructure.persistence.event_serializer import EventSerializer
 from mcp_hangar.logging_config import get_logger
+from mcp_hangar.observability.tracing import current_traceparent
 
 logger = get_logger(__name__)
 
@@ -256,6 +264,7 @@ class SQLiteEventStore(IEventStore):
         insert. `expected_version=None` means "append at the end": the version
         just read is the one to write after.
         """
+        origin = current_traceparent()
         with self._lock:
             conn = self._shared()
             try:
@@ -285,10 +294,10 @@ class SQLiteEventStore(IEventStore):
                     cursor.execute(
                         """
                         INSERT INTO events
-                        (stream_id, stream_version, event_type, data, created_at)
-                        VALUES (?, ?, ?, ?, ?)
+                        (stream_id, stream_version, event_type, data, metadata, created_at)
+                        VALUES (?, ?, ?, ?, ?, ?)
                         """,
-                        (stream_id, new_version, event_type, data, timestamp),
+                        (stream_id, new_version, event_type, data, origin_metadata(origin, event), timestamp),
                     )
                     if cursor.lastrowid is None:  # pragma: no cover -- an INSERT always sets it
                         raise sqlite3.DatabaseError("INSERT INTO events reported no rowid")
@@ -388,20 +397,36 @@ class SQLiteEventStore(IEventStore):
         # Every row is fetched before the first yield: the caller consumes this
         # iterator after the read returns, and `_query` holds the shared
         # connection's lock only for the read itself.
-        rows = self._query(
+        for row in self._rows_after(from_position, limit):
+            event = self._serializer.deserialize(row["event_type"], row["data"])
+            yield row["global_position"], row["stream_id"], event
+
+    def read_tail(self, cursor: TailCursor, limit: int = 1000) -> tuple[list[TailedEvent], TailCursor]:
+        """What the inherited `read_since` returns, with the origin stored in each row's `metadata`."""
+        position = int(cursor.token) if cursor.token else 0
+        rows = self._rows_after(position, limit)
+        batch = [
+            TailedEvent(
+                row["stream_id"],
+                self._serializer.deserialize(row["event_type"], row["data"]),
+                origin_traceparent(row["metadata"]),
+            )
+            for row in rows
+        ]
+        return batch, TailCursor(str(rows[-1]["global_position"] if rows else position))
+
+    def _rows_after(self, position: int, limit: int) -> list[sqlite3.Row]:
+        """The rows above `position`, in log order."""
+        return self._query(
             """
-            SELECT global_position, stream_id, event_type, data
+            SELECT global_position, stream_id, event_type, data, metadata
             FROM events
             WHERE global_position > ?
             ORDER BY global_position ASC
             LIMIT ?
             """,
-            (from_position, limit),
+            (position, limit),
         )
-
-        for row in rows:
-            event = self._serializer.deserialize(row["event_type"], row["data"])
-            yield row["global_position"], row["stream_id"], event
 
     def get_stream_version(self, stream_id: str) -> int:
         """Get current version of a stream.
