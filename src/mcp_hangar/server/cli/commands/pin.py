@@ -308,11 +308,11 @@ def _report_write(
         if not quiet:
             for server_id, count in sorted(written.items()):
                 console.print(f"[green]pinned[/green] {server_id}: {count} tool(s)")
-        for repin in repins:
-            why = describe_change(repin.change) if repin.change else repin.note
-            console.print(f"[yellow]changed[/yellow] {escape(f'{repin.mcp_server_id}.{repin.tool} -- {why}')}")
-        if unavailable and any(repin.change for repin in repins):
-            console.print(f"[dim]no approved text to compare with: {escape(unavailable)}[/dim]")
+        for r in repins:
+            line = f"{r.mcp_server_id}.{r.tool} -- {describe_change(r.change) if r.change else r.note}"
+            console.print(f"[yellow]changed[/yellow] {escape(line)}", soft_wrap=True)
+        if unavailable and any(r.change for r in repins):
+            console.print(f"[dim]no approved text to compare with: {escape(unavailable)}[/dim]", soft_wrap=True)
         _print_flagged(flagged, withheld=True)
         _print_skipped(observations)
         for observation in failed:
@@ -342,7 +342,7 @@ def _report_upgrade(path: Path, document: dict, observations: list[Observation],
         for pin in pins:
             name = f"{pin.mcp_server_id}.{pin.tool}" + (f" for tenant {pin.tenant}" if pin.tenant else "")
             if pin.note is not None:
-                console.print(f"[yellow]left[/yellow] {escape(f'{name} -- {pin.note}')}")
+                console.print(f"[yellow]left[/yellow] {escape(f'{name} -- {pin.note}')}", soft_wrap=True)
             elif not quiet:
                 console.print(f"[green]upgraded[/green] {escape(name)}")
         if any(pin.note for pin in pins):

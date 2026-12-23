@@ -16,6 +16,7 @@ from typing import Any
 import pytest
 import structlog
 import yaml
+from rich.console import Console
 from typer.testing import CliRunner
 
 from mcp_hangar.domain.events import ToolPinRecorded
@@ -55,6 +56,12 @@ def no_logging_setup(monkeypatch):
     structlog.configure(**config)
 
 
+@pytest.fixture(autouse=True)
+def narrow_terminal(monkeypatch):
+    """What an operator greps or pastes must not be folded to the terminal's width."""
+    monkeypatch.setattr(pin_module, "console", Console(width=60))
+
+
 @pytest.fixture
 def serve(monkeypatch):
     """Set what the servers answer; the command asks through the same call as ever."""
@@ -75,8 +82,8 @@ def write(tmp_path: Path, servers: dict[str, Any], **document: Any) -> Path:
     return path
 
 
-def pin(config: Path, *args: str, code: int = 0, columns: int = 400) -> str:
-    result = CliRunner().invoke(app, ["pin", "--config", str(config), *args], env={"COLUMNS": str(columns)})
+def pin(config: Path, *args: str, code: int = 0) -> str:
+    result = CliRunner().invoke(app, ["pin", "--config", str(config), *args])
     assert result.exit_code == code, result.output
     return result.output
 
@@ -370,7 +377,7 @@ class TestCheckAndPrint:
     def test_what_is_printed_can_be_pasted_as_the_pins(self, tmp_path, serve):
         config = write(tmp_path, {"store": server()})
         serve(observed("store", tool()))
-        printed = yaml.safe_load(pin(config, columns=40))
+        printed = yaml.safe_load(pin(config))
 
         pasted = write(tmp_path, {"store": server(pins=printed["store"])})
 
