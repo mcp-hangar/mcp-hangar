@@ -245,7 +245,13 @@ def init_event_handlers(runtime: "Runtime") -> None:
         runner = BackgroundLoop()
         close_at_shutdown(runner.close)
         from ...infrastructure.async_executor import AsyncExecutor
-        from ..config import declared_group_members, declared_in_config, drop_stored_group, restore_stored_groups
+        from ..config import (
+            StoredServerPolicies,
+            declared_group_members,
+            declared_in_config,
+            drop_stored_group,
+            restore_stored_groups,
+        )
         from ..state import GROUPS
 
         fleet_projection = FleetProjection(
@@ -260,6 +266,7 @@ def init_event_handlers(runtime: "Runtime") -> None:
                 drop=drop_stored_group,
                 declared_members=declared_group_members,
             ),
+            stored_policies=StoredServerPolicies(),
         )
         runtime.event_bus.subscribe(McpServerRegistered, fleet_projection.handle, kind=HandlerKind.PROJECTION)
         # A key-pinned server's key list or endpoint changed elsewhere: its copy
