@@ -300,6 +300,70 @@ class TestAGroupPin:
         assert _refusal(_MEMBER) is None
 
 
+class TestAPinOnTheMemberAGroupCallIsRoutedTo:
+    """A call naming the group checks the group's pin and the selected member's, each in its own mode (#2460)."""
+
+    @staticmethod
+    def _pin(scope: str, mode: DigestEnforcement | None, *, stale: bool) -> None:
+        registry = get_tool_projection_registry()
+        projection = registry.resolve(_MEMBER, _TOOL)
+        assert projection is not None
+        registry.set_config_pin(scope, _TOOL, None, ToolDigest(_TOOL, _STALE_DIGEST) if stale else projection.digest)
+        if mode is not None:
+            registry.set_digest_enforcement(scope, mode)
+
+    @pytest.mark.parametrize("group_mode", [DigestEnforcement.AUDIT, DigestEnforcement.WARN])
+    def test_a_lenient_group_pin_does_not_replace_the_members_block(self, world, group_mode) -> None:
+        self._pin(_GROUP, group_mode, stale=True)
+        self._pin(_MEMBER, DigestEnforcement.BLOCK, stale=True)
+
+        assert _refusal(_GROUP) == _refusal(_MEMBER) == "ToolDigestMismatchError"
+
+    def test_a_group_pin_that_matches_does_not_excuse_the_members(self, world) -> None:
+        self._pin(_GROUP, None, stale=False)
+        self._pin(_MEMBER, None, stale=True)
+
+        assert _refusal(_GROUP) == _refusal(_MEMBER) == "ToolDigestMismatchError"
+
+    def test_a_group_mode_without_a_pin_does_not_apply_to_the_members_pin(self, world) -> None:
+        get_tool_projection_registry().set_digest_enforcement(_GROUP, DigestEnforcement.AUDIT)
+        self._pin(_MEMBER, DigestEnforcement.BLOCK, stale=True)
+
+        assert _refusal(_GROUP) == _refusal(_MEMBER) == "ToolDigestMismatchError"
+
+    @pytest.mark.parametrize("member_mode", [DigestEnforcement.AUDIT, DigestEnforcement.WARN])
+    def test_a_lenient_member_pin_lets_a_call_through_a_group_with_no_mode(self, world, member_mode) -> None:
+        self._pin(_MEMBER, member_mode, stale=True)
+
+        assert _refusal(_GROUP) is None
+        assert _refusal(_MEMBER) is None
+
+    def test_a_lenient_member_pin_does_not_loosen_the_groups_block(self, world) -> None:
+        self._pin(_GROUP, DigestEnforcement.BLOCK, stale=True)
+        self._pin(_MEMBER, DigestEnforcement.AUDIT, stale=True)
+
+        assert _refusal(_GROUP) == _refusal(_MEMBER) == "ToolDigestMismatchError"
+
+    def test_the_pin_of_a_member_the_call_does_not_reach_is_not_checked(self, world) -> None:
+        """The group routes to `member-a`, its first choice; only the sibling is pinned."""
+        self._pin(_SIBLING, DigestEnforcement.BLOCK, stale=True)
+
+        assert _refusal(_GROUP) is None
+        assert _refusal(_SIBLING) == "ToolDigestMismatchError"
+
+    def test_a_task_is_bound_to_the_groups_pin_when_both_match_or_pass(self, world) -> None:
+        """The pin of the id the call named is bound last, as before the member's pin was checked."""
+        self._pin(_GROUP, DigestEnforcement.BLOCK, stale=False)
+        self._pin(_MEMBER, DigestEnforcement.AUDIT, stale=True)
+        projection = get_tool_projection_registry().resolve(_MEMBER, _TOOL)
+        assert projection is not None
+
+        with patch("mcp_hangar.server.tools.batch.executor.set_current_tool_pin") as bind:
+            assert _refusal(_GROUP) is None
+
+        assert bind.call_args.args[0].pinned_digest == projection.digest.sha256
+
+
 class TestAMemberOfSeveralGroups:
     """Every group that owns the member governs it, and deny wins."""
 
