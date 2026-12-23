@@ -139,20 +139,20 @@ class EventTailer:
         one that waits on a thread, and because a diagnostic endpoint may want
         to pull the tail forward on demand.
         """
-        batch, cursor = self._store.read_since(self._cursor, self._batch)
+        batch, cursor = self._store.read_tail(self._cursor, self._batch)
         if self._read_failures.recovered():
             logger.info("event_tailer_reading_again", cursor=str(cursor))
         applied = 0
         skipped = 0
 
-        for _stream_id, event in batch:
+        for _stream_id, event, origin in batch:
             if event.produced_by == self._instance_id:
                 # Already delivered, when it was published here. Delivering it
                 # again would double every projection this replica keeps.
                 skipped += 1
                 continue
             try:
-                self._bus.deliver_tailed(event)  # type: ignore[attr-defined]
+                self._bus.deliver_tailed(event, origin)  # type: ignore[attr-defined]
                 applied += 1
             except Exception as error:  # noqa: BLE001 -- fault-barrier: one bad event must not stall the tail
                 # The cursor still advances past it. Stopping here would wedge

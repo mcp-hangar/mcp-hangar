@@ -196,3 +196,60 @@ class TestAReplicaThatJoinsLate:
         late.tailer.tick()
 
         assert [event.thing for event in late.view] == ["fresh news"]
+
+
+class TestATailedEventLinksToItsOrigin:
+    """The origin survives JSONB and comes back from the watermark read (#1288)."""
+
+    @pytest.fixture
+    def exporter(self, monkeypatch):
+        from opentelemetry.sdk.trace import TracerProvider
+        from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+        from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
+        from mcp_hangar.infrastructure import event_bus
+        from mcp_hangar.observability.tracing import _TextFreeTracer
+
+        exporter = InMemorySpanExporter()
+        provider = TracerProvider()
+        provider.add_span_processor(SimpleSpanProcessor(exporter))
+        tracer = _TextFreeTracer(provider.get_tracer("test-1288"))
+        monkeypatch.setattr(event_bus, "get_tracer", lambda name: tracer)
+        exporter.tracer = tracer
+        return exporter
+
+    @staticmethod
+    def _delivery(exporter):
+        [span] = [
+            s for s in exporter.get_finished_spans() if s.attributes.get("hangar.event.delivery_mode") == "tailed"
+        ]
+        return span
+
+    def test_the_peers_span_links_to_the_producers_trace(self, replicas, exporter) -> None:
+        a, b = replicas
+        with exporter.tracer.start_as_current_span("operation") as operation:
+            a.publish("mcp_server:math", "started")
+
+        assert b.tailer.tick() == 1
+
+        delivery = self._delivery(exporter)
+        [link] = delivery.links
+        assert link.context.trace_id == operation.get_span_context().trace_id
+        assert delivery.parent is None
+        assert delivery.attributes["hangar.event.producer"] == a.instance_id
+        assert (len(b.view), len(b.exported)) == (1, 0)
+
+    @pytest.mark.parametrize("metadata", [None, "7", '"text"', "[]", '{"origin": {"traceparent": "nonsense"}}'])
+    def test_a_legacy_or_malformed_origin_loads_and_gives_no_link(self, replicas, exporter, metadata) -> None:
+        a, b = replicas
+        with exporter.tracer.start_as_current_span("operation"):
+            a.publish("mcp_server:math", "started")
+        with _DirectFactory().get_connection() as conn, conn.cursor() as cur:
+            # A new `xact_id` is not assigned by an UPDATE, so the tail still finds the row.
+            cur.execute("UPDATE twonode_events SET metadata = %s", (metadata,))
+            conn.commit()
+
+        assert b.tailer.tick() == 1
+
+        assert self._delivery(exporter).links == ()
+        assert [event.thing for event in b.view] == ["started"]

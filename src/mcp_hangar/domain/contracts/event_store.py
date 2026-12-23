@@ -7,7 +7,7 @@ enabling Event Sourcing pattern with optimistic concurrency control.
 from abc import ABC, abstractmethod
 from collections.abc import Iterator
 from dataclasses import dataclass
-from typing import Any, ClassVar
+from typing import Any, ClassVar, NamedTuple
 
 from ..events import DomainEvent
 from ..exceptions import CompactionError  # noqa: F401 -- re-exported for consumers of this module
@@ -38,6 +38,19 @@ class TailCursor:
 
 #: Read the log from the start.
 BEGINNING = TailCursor("")
+
+
+class TailedEvent(NamedTuple):
+    """One event read by `IEventStore.read_tail`, and the trace it came from.
+
+    `origin` is the W3C `traceparent` of the span the event was appended under,
+    as data, or None when the store has none for it. It says nothing about the
+    event and must not affect how one is applied: it is there to be linked to.
+    """
+
+    stream_id: str
+    event: DomainEvent
+    origin: str | None = None
 
 
 class TailingNotSupportedError(RuntimeError):
@@ -315,6 +328,20 @@ class IEventStore(ABC):
             batch.append((stream_id, event))
             position = next_position
         return batch, TailCursor(str(position))
+
+    def read_tail(
+        self,
+        cursor: TailCursor,
+        limit: int = 1000,
+    ) -> tuple[list[TailedEvent], TailCursor]:
+        """Read what `read_since` reads, with each event's origin.
+
+        The same events, order and cursor: a tailer may use either and resume
+        with the other. The in-tree stores override this and return the origin
+        they stored (#1288). This default is for a store that keeps none.
+        """
+        batch, resume = self.read_since(cursor, limit)
+        return [TailedEvent(stream_id, event) for stream_id, event in batch], resume
 
     @abstractmethod
     def get_stream_version(self, stream_id: str) -> int:
