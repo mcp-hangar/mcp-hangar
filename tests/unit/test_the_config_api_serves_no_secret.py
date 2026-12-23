@@ -77,7 +77,7 @@ class TestGetConfig:
         _no_secret(response.text)
         record = response.json()["config"]["mcp_servers"][0]
         assert record["mcp_server_id"] == "registered"
-        assert record["command"] == ["python", "-m", "srv"]
+        assert (record["command"], record["argument_count"]) == (["python"], 2)
         assert record["env"]["REGION"] == "eu"
 
 

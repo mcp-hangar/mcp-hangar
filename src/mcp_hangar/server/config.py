@@ -1726,7 +1726,12 @@ def _subprocess_command(mcp_server_id: str, spec_dict: dict[str, Any]) -> Any:
     if args is None or McpServerMode.normalize(spec_dict.get("mode", "subprocess")) != McpServerMode.SUBPROCESS:
         return command
     if not isinstance(args, list) or not all(isinstance(a, str) for a in args):
-        raise ConfigurationError(f"mcp_server '{mcp_server_id}': args must be a list of strings, got {args!r}")
+        # The type, not the value (#2481): this message goes to whoever asked for
+        # the reload, into the log and into an event.
+        found = type(args).__name__
+        if isinstance(args, list):
+            found = f"a list with {next(type(a).__name__ for a in args if not isinstance(a, str))} in it"
+        raise ConfigurationError(f"mcp_server '{mcp_server_id}': args must be a list of strings, got {found}")
     if not isinstance(command, list):
         # No command, or one the server refuses by its own check: leave it to that check.
         return command
