@@ -23,7 +23,11 @@ database directly, so a replica cannot vouch for itself.
   the new file does not restore it, a peer on the old file keeps its policy,
   and a reload on the replica without the lease changes no shared row. A
   reload that declares it again starts it with that policy (#2332).
-* A mixed-version set: the published 2.31.0 next to this checkout.
+* A server created over the API under an earlier server's id starts without its
+  stored tool access policy on every replica, and a replica whose file declares
+  the id keeps it (#2237).
+* Mixed-version sets: the published 2.31.0, and 2.42.0 for #2237, next to this
+  checkout.
 
 Opt-in twice: `MCP_HANGAR_LIVE_VERIFY=1`, and `HANGAR_TEST_POSTGRES_DSN` naming
 a server the test may create databases on. Locally,
@@ -64,7 +68,8 @@ _ROLES = {OP: "kubernetes-operator", DEV: "developer", ADMIN: "admin"}
 
 # The release before the peer identity (ADR-030), for the mixed-version run.
 _PUBLISHED = "2.31.0"
-_PUBLISHED_REQUIREMENT = f"mcp-hangar[postgres]=={_PUBLISHED}"
+# The last release that does not mark an earlier server's stored policy (#2237).
+_PUBLISHED_WITHOUT_THE_MARKER = "2.42.0"
 
 _POLICY = {"tools": {"allow": ["echo"]}, "defaultAction": "Deny", "mode": "Enforce"}
 
@@ -455,6 +460,47 @@ def test_a_policy_cleared_on_one_replica_lifts_on_a_running_peer_and_after_a_res
     _assert_served(fleet.start("cleared-restart").call(DEV, server), "a replica started after the clear")
 
 
+# --- a server created again under an earlier server's id (#2237) ------------------------
+
+
+def _created_again_after_a_policy(fleet: Fleet, prefix: str) -> str:
+    """A server denied `echo` by a stored policy, deleted on A and created again there; B holds the new one."""
+    a, b = fleet.a, fleet.b
+    server = tr.name(prefix)
+    body = {"mcp_server_id": server, "mode": "remote", "endpoint": fleet.endpoints["plain"]}
+    assert a.create(OP, body).status_code == 201
+    tr.eventually(_held_by(b, server), "B holds the server")
+    policy = a.api("POST", f"/auth/policies/provider/{server}", ADMIN, {"deny_list": ["echo"]})
+    assert policy.status_code == 200, policy.text
+    tr.eventually(_denied_by_group_policy(b, server), "B applies the policy")
+
+    assert a.delete(OP, server).status_code in (200, 204)
+    tr.eventually(_gone_from(b, server), "B drops the deleted server")
+    created = a.create(OP, body)
+    assert created.status_code == 201, created.text
+    _assert_served(a.call(DEV, server), "A, right after the create")
+    tr.eventually(_held_by(b, server), "B holds the new server")
+    _assert_served(b.call(DEV, server), "B, from its first call")
+    return server
+
+
+def test_a_server_created_again_has_no_policy_of_the_earlier_one_and_a_declaring_peer_keeps_it(
+    fleet: Fleet, tmp_path: Path
+) -> None:
+    """On the running replicas and after a restart; a replica whose file declares the id still refuses the tool."""
+    server = _created_again_after_a_policy(fleet, "created-again")
+
+    _assert_served(fleet.start("created-again-restart").call(DEV, server), "a replica started afterwards")
+    declares = fleet.config.replace(
+        "mcp_servers: {}",
+        f"mcp_servers:\n  {server}:\n    mode: remote\n    endpoint: {fleet.endpoints['plain']}",
+    )
+    assert declares != fleet.config
+    with running_hangar(tmp_path, declares) as hangar:
+        peer = tr.Replica(label="declares", base_url=hangar.base_url, keys=fleet.keys)
+        assert _denied_by_group_policy(peer, server)(), "the replica whose file declares the server lost its policy"
+
+
 # --- a server the file took over and then dropped (#2171) -------------------------------
 
 _DENY_ECHO = {"tools": {"allow": ["ping"]}, "defaultAction": "Deny", "mode": "Enforce"}
@@ -741,6 +787,26 @@ class Published:
     servers: dict[str, str]
 
 
+def _published_binary(version: str, workdir: Path) -> str:
+    """The `mcp-hangar` of a published release, installed in an environment of its own."""
+    requirement = f"mcp-hangar[postgres]=={version}"
+    uv = shutil.which("uv")
+    if uv is None:
+        pytest.skip("uv is not on PATH to install the published release")
+    venv = workdir / "venv"
+    try:
+        subprocess.run([uv, "venv", "-q", "-p", "3.11", str(venv)], check=True, capture_output=True, timeout=120)
+        subprocess.run(
+            [uv, "pip", "install", "-q", "--python", str(venv / "bin" / "python"), requirement],
+            check=True,
+            capture_output=True,
+            timeout=600,
+        )
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+        pytest.skip(f"could not install {requirement}: {exc}")
+    return str(venv / "bin" / "mcp-hangar")
+
+
 @pytest.fixture(scope="module")
 def published(fleet: Fleet, tmp_path_factory: pytest.TempPathFactory) -> Published:
     """2.31.0 over the same database, started after this checkout's replicas.
@@ -748,22 +814,9 @@ def published(fleet: Fleet, tmp_path_factory: pytest.TempPathFactory) -> Publish
     The servers are registered first, so they exist before the published
     replica rewrites the stored built-in roles at its start (#1988).
     """
-    uv = shutil.which("uv")
-    if uv is None:
-        pytest.skip("uv is not on PATH to install the published release")
-    venv = tmp_path_factory.mktemp("published") / "venv"
-    try:
-        subprocess.run([uv, "venv", "-q", "-p", "3.11", str(venv)], check=True, capture_output=True, timeout=120)
-        subprocess.run(
-            [uv, "pip", "install", "-q", "--python", str(venv / "bin" / "python"), _PUBLISHED_REQUIREMENT],
-            check=True,
-            capture_output=True,
-            timeout=600,
-        )
-    except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
-        pytest.skip(f"could not install {_PUBLISHED_REQUIREMENT}: {exc}")
+    binary = _published_binary(_PUBLISHED, tmp_path_factory.mktemp("published"))
     servers = {use: _pinned(fleet, f"mixed-{use}", [fleet.served.pin])[0] for use in ("serve", "create")}
-    return Published(replica=fleet.start("published", binary=str(venv / "bin" / "mcp-hangar")), servers=servers)
+    return Published(replica=fleet.start("published", binary=binary), servers=servers)
 
 
 def test_mixed_version_the_published_replica_never_serves_a_key_pinned_server(
@@ -807,3 +860,21 @@ def test_mixed_version_the_published_replica_leaves_the_built_in_roles_alone(
         OP, tr.peer_key_server(server, fleet.endpoints["served"], tr.name("ref"), [fleet.served.pin])
     )
     assert created.status_code == 201, created.text
+
+
+def test_mixed_version_a_policy_set_on_a_release_without_the_marker_holds_on_every_replica(
+    fleet: Fleet, tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    """2.42.0 beside this checkout: its policy for the new server is not taken for the earlier one's (#2237)."""
+    binary = _published_binary(_PUBLISHED_WITHOUT_THE_MARKER, tmp_path_factory.mktemp("published-unmarked"))
+    server = _created_again_after_a_policy(fleet, "mixed-marker")
+    old = fleet.start("published-unmarked", binary=binary)
+    tr.eventually(_held_by(old, server), "2.42.0 holds the new server")
+
+    policy = old.api("POST", f"/auth/policies/provider/{server}", ADMIN, {"deny_list": ["echo"]})
+
+    assert policy.status_code == 200, policy.text
+    for replica in (fleet.a, fleet.b):
+        tr.eventually(_denied_by_group_policy(replica, server), f"{replica.label} applies the policy set on 2.42.0")
+    restarted = fleet.start("mixed-marker-restart")
+    assert _denied_by_group_policy(restarted, server)(), "a replica started afterwards skipped the policy"

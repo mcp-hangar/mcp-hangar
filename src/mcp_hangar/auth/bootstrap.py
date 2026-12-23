@@ -353,7 +353,7 @@ def _replay_tap_policies(tap_store: Any, stamps_now: Mapping[str, str | None] | 
     carries the resolver's existing gate forward instead of erasing it.
 
     A row of a server's scope applies only to the server it was written for
-    (#2331); see `apply_stored_policy`.
+    (#2331), and not to one created since (#2237); see `apply_stored_policy`.
 
     Args:
         tap_store: The policy store to replay from.
@@ -378,7 +378,7 @@ def _replay_tap_policies(tap_store: Any, stamps_now: Mapping[str, str | None] | 
         return
 
     policies = tap_store.list_stamped_policies()
-    for scope, target_id, stored, stamp in policies:
+    for scope, target_id, stored, stamp, superseded in policies:
         try:
             if stamp is None:
                 stamp_now = None
@@ -386,7 +386,11 @@ def _replay_tap_policies(tap_store: Any, stamps_now: Mapping[str, str | None] | 
                 stamp_now = stamps_now.get(target_id)
             else:
                 stamp_now = declared_row_stamp(scope, target_id)
-            apply_stored_policy(resolver, scope, target_id, stored, stamp=stamp, stamp_now=stamp_now)
+            if stamp is not None and stamp_now is None and scope == "provider" and resolver.is_new_here(target_id):
+                continue  # What was set for it is in force; the row may be an earlier server's (#2237).
+            apply_stored_policy(
+                resolver, scope, target_id, stored, stamp=stamp, stamp_now=stamp_now, superseded=superseded
+            )
         except Exception as e:  # noqa: BLE001 -- fault-barrier: replay failure must not prevent startup
             logger.warning(
                 "tap_policy_replay_failed",

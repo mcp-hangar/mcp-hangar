@@ -83,6 +83,7 @@ from ...domain.value_objects.peer_identity import PeerIdentity, connection_decla
 from ...logging_config import get_logger
 from ..group_membership import fill_vacant_member, vacate_member
 from ..ports.async_task import IAsyncTaskSubmitter, IBlockingAsyncRunner
+from ..ports.stored_policies import IStoredToolAccessPolicies
 
 logger = get_logger(__name__)
 
@@ -120,6 +121,7 @@ class FleetProjection:
         groups: Mapping[str, McpServerGroup] | None = None,
         group_rules: GroupRules | None = None,
         instance_id: str | None = None,
+        stored_policies: IStoredToolAccessPolicies | None = None,
     ) -> None:
         """Bind to the fleet this replica serves from and the shared record.
 
@@ -143,6 +145,8 @@ class FleetProjection:
                 groups to the replica that changed them.
             instance_id: This replica, whose own group events are not applied
                 again. None takes this process's.
+            stored_policies: Asked, when a peer's server joins, to drop an
+                earlier server's stored tool-access policy (#2237).
         """
         self._repository = repository
         self._configs = config_repository
@@ -152,6 +156,7 @@ class FleetProjection:
         self._groups = groups
         self._group_rules = group_rules
         self._instance_id = instance_id or current_instance_id()
+        self._stored_policies = stored_policies
         #: A peer's group events not applied yet: their rows could not be read.
         self._group_events: list[Any] = []
         #: Stored members whose server is not held here, by that server's id,
@@ -319,6 +324,8 @@ class FleetProjection:
             return
 
         mcp_server = server_from_snapshot(snapshot)
+        if self._stored_policies is not None:
+            self._stored_policies.registered_by_peer(mcp_server_id)
         self._repository.add(mcp_server_id, mcp_server)
         # A member left vacant by its server's deletion holds this copy now,
         # if discovery registered it (#2107). Its group's events wait for the next drain: the projection
