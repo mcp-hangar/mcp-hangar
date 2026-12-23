@@ -211,7 +211,7 @@ class PinRecheckWorker:
                 if key in self._reported:
                     continue
                 self._reported.add(key)
-            policy = registry.pin_policy(scope, pin)
+            policy = registry.pin_policy(scope, pin, tenant_id)
             event = (
                 DigestValidator(policy)
                 .validate_tool(

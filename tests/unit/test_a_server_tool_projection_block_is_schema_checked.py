@@ -48,8 +48,10 @@ def test_the_schema_copies_hold_to_what_the_reader_looks_up():
         f"the scan or the reader changed: {scope}"
     )
     # `flat` is read by subscript, not `.get`: present-but-null is refused, absent is not (#1372).
-    assert scope | set(_WITHDRAWAL_KEYS) | {"flat"} == TOOL_PROJECTION_SCOPE_KEYS
-    assert {"pins"} | set(_WITHDRAWAL_KEYS) == TOOL_PROJECTION_TENANT_KEYS
+    # `description_changes` is read from the scope and each tenant by one function (ADR-033 §4).
+    assert _keys_read_with_get("_register_description_changes", "spec") == {"description_changes"}
+    assert scope | set(_WITHDRAWAL_KEYS) | {"flat", "description_changes"} == TOOL_PROJECTION_SCOPE_KEYS
+    assert {"pins", "description_changes"} | set(_WITHDRAWAL_KEYS) == TOOL_PROJECTION_TENANT_KEYS
 
 
 def _server(**block):

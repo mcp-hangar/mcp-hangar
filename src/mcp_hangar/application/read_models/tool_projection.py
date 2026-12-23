@@ -16,14 +16,16 @@ import logging
 import threading
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
-from functools import cached_property
+from functools import cached_property, partial
 from typing import TYPE_CHECKING, Any, Literal
 
 from ..._sdk_compat import Tool as MCPTool
 from ...domain.contracts.withdrawals import IWithdrawalOverlay
 from ...domain.services.digest_computation import compute_three_digests, compute_tool_digest
+from ...domain.services.digest_validator import PinVerdict, judge_pin
 from ...domain.value_objects.tool_digest import (
     UNREADABLE_PIN_SHA256,
+    DescriptionChanges,
     DigestEnforcement,
     DigestPolicy,
     DigestUnknownPolicy,
@@ -57,15 +59,17 @@ def remove_change_listener(listener: Callable[[], None]) -> None:
         _change_listeners.remove(listener)
 
 
-#: The event store the pin ledger is in, which says what a pin approved. Wired by
-#: bootstrap, module-level as the listeners are.
+#: The upstream a server fronts now, and the event store the pin ledger is in: what a
+#: pin is judged against besides the served definition. Wired by bootstrap, module-level
+#: as the listeners are. Unwired, a pin bound to an upstream matches nothing.
+_upstream_of: Callable[[str], str | None] | None = None
 _ledger_store: Callable[[], Any] | None = None
 
 
-def set_pin_sources(ledger_store: Callable[[], Any]) -> None:
-    """Say where the text a pin approved is read from."""
-    global _ledger_store
-    _ledger_store = ledger_store
+def set_pin_sources(upstream_of: Callable[[str], str | None], ledger_store: Callable[[], Any]) -> None:
+    """Say where a pin's upstream and its approved text are read from."""
+    global _upstream_of, _ledger_store
+    _upstream_of, _ledger_store = upstream_of, ledger_store
 
 
 def projection_changed() -> None:
@@ -275,6 +279,9 @@ class ToolProjectionRegistry(IWithdrawalOverlay):
         # server defaults to the strictest (block). Scoped per server so one
         # server's `audit` cannot downgrade another server's pins (#278).
         self._digest_enforcement: dict[str, DigestEnforcement] = {}
+        # Scopes that serve a plain description change under `block`
+        # (`description_changes: record`), each with the tenants that refuse it (ADR-033 §4).
+        self._record_changes: dict[str, frozenset[str]] = {}
         # What each pin approved, once the ledger proved both halves. Never stale: a digest says it.
         self._approved: dict[tuple[str, ToolDigest], ApprovedDefinition] = {}
         # Servers whose tools that appear after their pins were taken are withheld
@@ -553,11 +560,22 @@ class ToolProjectionRegistry(IWithdrawalOverlay):
             self._digest_enforcement[mcp_server] = mode
         logger.debug("digest_enforcement_set", extra={"mcp_server": mcp_server, "mode": mode.value})
 
-    def pin_policy(self, scope: str, pin: ToolDigest) -> DigestPolicy:
-        """What *scope* does with a tool that differs from *pin*."""
-        return DigestPolicy(
-            enforcement=self.digest_enforcement(scope), unknown=DigestUnknownPolicy.BLOCK, allowlist=frozenset({pin})
-        )
+    def record_description_changes(self, scope: str, refused_for: Iterable[str] = ()) -> None:
+        """Serve a plain description change under *scope*'s ``block`` pins, except for the tenants *refused_for*."""
+        with self._lock:
+            self._record_changes[scope] = frozenset(refused_for)
+
+    def pin_policy(self, scope: str, pin: ToolDigest, tenant_id: str | None) -> DigestPolicy:
+        """What *scope* does with a tool that differs from *pin*, for *tenant_id*."""
+        with self._lock:
+            refused_for = self._record_changes.get(scope)
+            records = refused_for is not None and tenant_id not in refused_for
+            return DigestPolicy(
+                enforcement=self._digest_enforcement.get(scope, DigestEnforcement.BLOCK),
+                unknown=DigestUnknownPolicy.BLOCK,
+                allowlist=frozenset({pin}),
+                description_changes=DescriptionChanges.RECORD if records else DescriptionChanges.REFUSE,
+            )
 
     def approved(self, scope: str, pin: ToolDigest) -> ApprovedDefinition:
         """What *pin* of *scope* approved, from the ledger. Empty when it cannot be read: the class is then stricter."""
@@ -571,6 +589,25 @@ class ToolProjectionRegistry(IWithdrawalOverlay):
             if held.description is not None and held.annotations is not None:
                 self._approved[(scope, pin)] = held
         return held
+
+    def judge(
+        self, served: ToolProjection, scope: str, pin: ToolDigest, tenant_id: str | None, *, classify: bool = True
+    ) -> PinVerdict | None:
+        """What *pin* of *scope* says of *served* for *tenant_id*, or None when it matches (ADR-033 §3).
+
+        Call without the lock: it can read the ledger. Without *classify* it reads it only where
+        the refusal depends on it, and the class can be a stricter one that is refused alike.
+        """
+        policy = self.pin_policy(scope, pin, tenant_id)
+        read = classify or policy.description_changes is DescriptionChanges.RECORD
+        return judge_pin(
+            policy,
+            pin,
+            served.digest_as(pin.form),
+            served.schema,
+            upstream=_upstream_of(served.mcp_server) if pin.upstream is not None and _upstream_of else None,
+            approved=partial(self.approved, scope, pin) if read else None,
+        )
 
     def resolve_pin(self, mcp_server: str, tool: str, tenant_id: str | None) -> ToolDigest | None:
         """Return the pinned digest for *(mcp_server, tool)* and *tenant_id*.
@@ -646,6 +683,7 @@ class ToolProjectionRegistry(IWithdrawalOverlay):
             self._config_pins.clear()
             self._config_pins_all_tenants.clear()
             self._digest_enforcement.clear()
+            self._record_changes.clear()
             self._withhold_new_tools.clear()
             self._flat.clear()
         logger.debug("config_pins_cleared")
@@ -677,6 +715,7 @@ class ToolProjectionRegistry(IWithdrawalOverlay):
             pins = {key: dict(by_tenant) for key, by_tenant in staged._config_pins.items()}
             pins_all_tenants = dict(staged._config_pins_all_tenants)
             enforcement = dict(staged._digest_enforcement)
+            record_changes = dict(staged._record_changes)
             withhold = set(staged._withhold_new_tools)
             flat = dict(staged._flat)
         with self._lock:
@@ -687,6 +726,7 @@ class ToolProjectionRegistry(IWithdrawalOverlay):
                 self._config_pins = pins
                 self._config_pins_all_tenants = pins_all_tenants
                 self._digest_enforcement = enforcement
+                self._record_changes = record_changes
             else:
                 # Added through the setters, so a merge means what registering
                 # the same entries one by one has always meant.
@@ -699,6 +739,7 @@ class ToolProjectionRegistry(IWithdrawalOverlay):
                 for (mcp_server, tool), digest in pins_all_tenants.items():
                     self.set_config_pin(mcp_server, tool, None, digest)
                 self._digest_enforcement.update(enforcement)
+                self._record_changes.update(record_changes)
                 self._withhold_new_tools |= withhold
                 self._flat.update(flat)
 
@@ -1010,7 +1051,7 @@ class ToolProjectionRegistry(IWithdrawalOverlay):
         if pin is not None:
             fields = {"digest": served.digest_as(pin.form), "pinned_digest": pin.sha256}
         scopes = dict.fromkeys((named, server, *groups))
-        if self.drifted_pin(name, served.digest.sha256, tenant_id, scopes, three_digest=served.three_digest):
+        if self.drifted_pin(served, tenant_id, scopes):
             fields["withheld"] = WITHHELD_DIGEST_DRIFT
         return fields
 
@@ -1026,44 +1067,31 @@ class ToolProjectionRegistry(IWithdrawalOverlay):
         return ToolProjection(server, name, schema=dict(tool), digest=compute_tool_digest(dict(tool)))
 
     def drifted_pin(
-        self,
-        tool: str,
-        digest: str,
-        tenant_id: str | None,
-        scopes: Iterable[str],
-        *,
-        three_digest: str | None = None,
+        self, served: ToolProjection, tenant_id: str | None, scopes: Iterable[str]
     ) -> tuple[str, ToolDigest] | None:
-        """The first ``(scope, pin)`` on *scopes* that *tool* at *digest* drifted from and that blocks (#1776).
+        """The first ``(scope, pin)`` on *scopes* that *served* drifted from and that refuses the change (#1776).
 
         A listing withholds such a tool. The digest gate refuses the call
         already, and listing the tool still put the drifted description -- the
-        rug pull's instruction -- in front of the model on every listing. Only
-        a pin declared on an id in ``block`` mode counts: under ``warn`` and
-        ``audit`` the call goes through, and a listing shows what can be
-        called. The SHA-256 is compared and nothing else: a pin bound to
-        another upstream (#1802) is the call gate's to refuse, and the
-        description such a tool carries is the pinned one.
+        rug pull's instruction -- in front of the model on every listing. The
+        gate and this ask one question, `judge_pin`, so a listing shows what can
+        be called: a tool under ``warn`` and ``audit``, and a plain description
+        change where the scope records it (ADR-033 §4).
 
-        Pure, with no event and no log: a front-door projection is generated
-        for every channel on every change.
+        No event and no log: a front-door projection is generated for every
+        channel on every change.
 
         Args:
-            tool: The tool's name.
-            digest: The SHA-256 of the definition the listing would show, which a
-                legacy pin is compared with.
-            three_digest: The same definition's `ToolProjection.three_digest`, which
-                a three-digest pin is compared with. Without it such a pin drifts.
+            served: The tool as the listing would show it.
             tenant_id: The caller's tenant; each pin resolves as for the call.
             scopes: Each id whose pins hold the tool: the server, and the groups
                 that own it or the group the listing was made through.
         """
         with self._lock:
-            for scope in scopes:
-                pin = self.resolve_pin(scope, tool, tenant_id)
-                if pin is None or pin.sha256 == (digest if pin.form is PinForm.LEGACY else three_digest):
-                    continue
-                if self._digest_enforcement.get(scope, DigestEnforcement.BLOCK) == DigestEnforcement.BLOCK:
+            resolved = [(scope, self.resolve_pin(scope, served.tool, tenant_id)) for scope in scopes]
+        for scope, pin in resolved:
+            if pin is not None and (verdict := self.judge(served, scope, pin, tenant_id, classify=False)):
+                if verdict.refused:
                     return scope, pin
         return None
 
@@ -1092,37 +1120,46 @@ class ToolProjectionRegistry(IWithdrawalOverlay):
                 if self._digest_enforcement.get(scope, DigestEnforcement.BLOCK) != DigestEnforcement.BLOCK:
                     continue
                 if any_tenant:
-                    pins.extend(self._pins_for_any_tenant(scope, name))
+                    pins.extend(pin for _scope, _tenant, pin in self._pins_for_any_tenant(scope, name))
                 elif (pin := self.resolve_pin(scope, name, tenant_id)) is not None:
                     pins.append(pin)
         if not pins:
             return dict(tool)
         return pinned_definition(tool, annotations=all(pin.form is PinForm.THREE_DIGEST for pin in pins))
 
-    def _pins_for_any_tenant(self, scope: str, tool: str) -> list[ToolDigest]:
-        """Every pin *scope* declares for *tool*, for a tenant or for all. Called with the lock held."""
-        pins = [*self._config_pins.get((scope, tool), {}).values()]
-        if (all_tenants := self._config_pins_all_tenants.get((scope, tool))) is not None:
-            pins.append(all_tenants)
+    def _pins_for_any_tenant(self, scope: str, tool: str) -> list[tuple[str, str | None, ToolDigest]]:
+        """Every pin *scope* declares for *tool*, with the tenant it is judged for. Called with the lock held.
+
+        The pin for all tenants is judged for none, and for each tenant it holds that tightens the scope.
+        """
+        by_tenant = self._config_pins.get((scope, tool), {})
+        pins: list[tuple[str, str | None, ToolDigest]] = [(scope, tenant, pin) for tenant, pin in by_tenant.items()]
+        if (everyone := self._config_pins_all_tenants.get((scope, tool))) is not None:
+            tightened = sorted(self._record_changes.get(scope, frozenset()) - set(by_tenant))
+            pins.extend((scope, tenant, everyone) for tenant in (None, *tightened))
         return pins
 
-    def drifted_for_any_tenant(self, tool: Mapping[str, Any], server: str, scopes: Iterable[str]) -> bool:
-        """Whether *tool*, as *server* lists it, drifted from a blocking pin on *scopes* for any tenant or all (#1776).
+    def drifted_for_any_tenant(
+        self, tool: Mapping[str, Any], server: str, scopes: Iterable[str]
+    ) -> dict[str, str] | None:
+        """What a fleet-wide surface such as REST adds to *tool* when a pin on *scopes* refuses it for anyone (#1776).
 
-        For a fleet-wide surface such as REST, which has no tenant to resolve
-        a pin for: a tool withheld from any tenant is shown withheld there too.
-        One that cannot be served matches no pin.
+        Such a surface has no tenant to resolve a pin for: a tool withheld from
+        any tenant is shown withheld there too. ``change_class`` is there when the
+        pin can be classified, and never the reason, which names upstream text
+        (ADR-033 §3). None for a tool no pin refuses.
         """
-        name = str(tool.get("name", ""))
         served = self._as_listed(tool, server)
         with self._lock:
-            for scope in scopes:
-                if self._digest_enforcement.get(scope, DigestEnforcement.BLOCK) != DigestEnforcement.BLOCK:
-                    continue
-                pins = self._pins_for_any_tenant(scope, name)
-                if any(served is None or pin.sha256 != served.digest_as(pin.form) for pin in pins):
-                    return True
-        return False
+            pins = [found for scope in scopes for found in self._pins_for_any_tenant(scope, str(tool.get("name", "")))]
+        if served is None:
+            return None
+        for scope, tenant_id, pin in pins:
+            verdict = self.judge(served, scope, pin, tenant_id)
+            if verdict is not None and verdict.refused:
+                change = {"change_class": verdict.change.change.value} if verdict.change else {}
+                return {"withheld": WITHHELD_DIGEST_DRIFT, **change}
+        return None
 
     def list_for_server(self, mcp_server: str) -> list[ToolProjection]:
         """Return all projections for *mcp_server* (snapshot)."""
@@ -1154,6 +1191,7 @@ class ToolProjectionRegistry(IWithdrawalOverlay):
             self._config_pins.clear()
             self._config_pins_all_tenants.clear()
             self._digest_enforcement.clear()
+            self._record_changes.clear()
             self._approved.clear()
             self._built = False
             self._projected.clear()
