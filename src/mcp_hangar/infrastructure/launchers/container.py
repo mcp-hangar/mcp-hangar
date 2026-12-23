@@ -500,8 +500,10 @@ class ContainerLauncher(McpServerLauncher):
         cmd = self._build_command(config)
 
         # Log launch
-        logger.info(f"Launching container [{self._runtime}]: {image}")
-        logger.info(f"Container full command: {_loggable(cmd)}")
+        # The server's own arguments are for DEBUG only (#2472).
+        argument_count = len((command or [])[1:]) + len(args or [])
+        logger.info(f"Launching container [{self._runtime}]: {image}", argument_count=argument_count)
+        logger.debug(f"Container full command: {_loggable(cmd)}")
 
         try:
             inherit_stderr = os.getenv("MCP_CONTAINER_INHERIT_STDERR", "").strip().lower() in {
