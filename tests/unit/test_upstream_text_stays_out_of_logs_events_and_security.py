@@ -57,7 +57,7 @@ class TestTheInitializeRefusal:
                 "stderr_bytes": len(stderr.encode()),
             }
         ]
-        assert SENTINEL in str(raised.value), "the caller still gets the upstream's error"
+        assert SENTINEL not in str(raised.value)
 
 
 class TestTheDegradedEvent:

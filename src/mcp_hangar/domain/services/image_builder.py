@@ -252,7 +252,9 @@ class ImageBuilder:
                 logger.error(f"Build failed: {result.stderr}")
                 raise McpServerStartError(
                     mcp_server_id="image_builder",
-                    reason=f"Image build failed: {result.stderr[:500]}",
+                    reason="Image build failed",
+                    stderr=result.stderr,
+                    exit_code=result.returncode,
                 )
 
             logger.info(f"Successfully built image {tag}")
