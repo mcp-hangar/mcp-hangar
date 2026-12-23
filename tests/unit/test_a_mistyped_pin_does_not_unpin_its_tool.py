@@ -15,8 +15,8 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
-from mcp_hangar.application.read_models.tool_projection import ToolProjectionRegistry
-from mcp_hangar.domain.value_objects.tool_digest import DigestEnforcement
+from mcp_hangar.application.read_models.tool_projection import ToolProjection, ToolProjectionRegistry
+from mcp_hangar.domain.value_objects.tool_digest import DigestEnforcement, ToolDigest
 from mcp_hangar.server import config as config_module
 from mcp_hangar.server.config import ConfigurationError, _register_tool_projection_block
 
@@ -32,6 +32,10 @@ def _register(block: dict) -> ToolProjectionRegistry:
     finally:
         config_module._staged_config = original  # type: ignore[assignment]
     return registry
+
+
+def _served(tool: str) -> ToolProjection:
+    return ToolProjection(mcp_server="srv", tool=tool, schema={}, digest=ToolDigest(tool_name=tool, sha256=GOOD))
 
 
 class TestASpellingOfTheRightDigestPins:
@@ -53,8 +57,8 @@ class TestAPinThatIsNotADigestWithholdsItsTool:
         registry = _register({"digest_enforcement": "block", "pins": {"read_file": bad, "list_dir": GOOD}})
 
         assert registry.resolve_pin("srv", "read_file", None) is not None
-        assert registry.drifted_pin("read_file", GOOD, None, ("srv",)) is not None
-        assert registry.drifted_pin("list_dir", GOOD, None, ("srv",)) is None
+        assert registry.drifted_pin(_served("read_file"), None, ("srv",)) is not None
+        assert registry.drifted_pin(_served("list_dir"), None, ("srv",)) is None
 
     def test_it_is_logged_as_an_error_naming_the_tool(self) -> None:
         from structlog.testing import capture_logs

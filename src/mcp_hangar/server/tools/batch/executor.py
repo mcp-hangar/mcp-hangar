@@ -542,7 +542,7 @@ class _Governance:
     #: ``(id, pin, mode)`` for each pin the call must match: the pins of the
     #: groups of a member named directly, or of the member a group selected,
     #: first, and the pin of the id the call named last. Each carries the id
-    #: that declared it and what that id does with a mismatch.
+    #: that declared it and what that id does with a mismatch for this tenant.
     pins: tuple[tuple[str, Any, DigestPolicy], ...]
     #: The L7 egress policy of the server the call is ROUTED to, which the
     #: approval gate routes the call on (`BatchExecutor._l7_approval_rule`).
@@ -629,7 +629,7 @@ def _decide_governance(
         # registry the pins are (#1784).
         decision=decide(target, tool, _access_caller(tenant_id), resolver=resolver, withdrawals=proj_registry),
         projection=projection,
-        pins=tuple((scope, pin, proj_registry.pin_policy(scope, pin)) for scope, pin in pins),
+        pins=tuple((scope, pin, proj_registry.pin_policy(scope, pin, tenant_id)) for scope, pin in pins),
         # The L7 policy of the server the call is ROUTED to, not of the id it
         # names. A group id is not a server id, so a call naming a group read
         # no policy at all: the member's `requireApproval` rule never reached
@@ -2368,6 +2368,12 @@ class BatchExecutor:
             refusal = self._enforce_digest_pin(p, projection, scope, pin, policy)
             if refusal is not None:
                 return refusal
+        # Bind the pins to the request context, so that if this call returns a task
+        # handle, the task's result is held to each of them (#320, ADR-033 §4). Each
+        # batch call runs in its own contextvars.copy_context() (see execute()), so
+        # this set is confined to the current call.
+        pins = tuple((scope, pin) for scope, pin, _policy in p.pins())
+        set_current_tool_pin(CurrentToolPin(mcp_server=p.call.mcp_server, tool_name=p.call.tool, pins=pins))
         return None
 
     def _enforce_digest_pin(
@@ -2425,15 +2431,6 @@ class BatchExecutor:
                 f"Tool '{p.call.tool}' schema does not match its pinned digest",
                 "ToolDigestMismatchError",
             )
-        # Pin verified: bind the tool's approved digest to the request context so
-        # that if this call is task-augmented and returns a task handle,
-        # GovernedTaskStore.create_task pins the task to this digest and
-        # re-verifies it fail-closed on result retrieval (#320). Each batch call
-        # runs in its own contextvars.copy_context() (see execute()), so this set
-        # is confined to the current call.
-        set_current_tool_pin(
-            CurrentToolPin(mcp_server=p.call.mcp_server, tool_name=p.call.tool, pinned_digest=pin.sha256, form=pin.form)
-        )
         if p.gate_note is None or p.gate_note[0] == Gate.ALLOW:
             p.note(Gate.ALLOW, revision=pin.sha256)
         return None

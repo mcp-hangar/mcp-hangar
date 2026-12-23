@@ -349,6 +349,7 @@ def _policy_problems(where: str, spec: Any) -> list[str]:
 #: ``tool_projection`` section is a different block with its own key, in SECTIONS.
 TOOL_PROJECTION_SCOPE_KEYS = frozenset(
     {
+        "description_changes",
         "digest_enforcement",
         "flat",
         "new_tools",
@@ -360,7 +361,9 @@ TOOL_PROJECTION_SCOPE_KEYS = frozenset(
         "withdrawn_resources",
     }
 )
-TOOL_PROJECTION_TENANT_KEYS = frozenset({"pins", "withdrawn", "withdrawn_prompts", "withdrawn_resources"})
+TOOL_PROJECTION_TENANT_KEYS = frozenset(
+    {"description_changes", "pins", "withdrawn", "withdrawn_prompts", "withdrawn_resources"}
+)
 
 
 def _tool_projection_problems(where: str, spec: Any) -> list[str]:

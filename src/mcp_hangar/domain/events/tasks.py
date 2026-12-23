@@ -3,6 +3,7 @@
 """Async task lifecycle (SEP-2663 tasks/*)."""
 
 from dataclasses import dataclass
+from typing import Any
 
 from .base import DomainEvent
 
@@ -97,9 +98,13 @@ class DigestMismatchInTask(DomainEvent):
 
     The task-keyed counterpart of :class:`DigestMismatchEvent` (ADR-014 relay-with-
     governance / #320): when ``get_result`` re-verifies a task's pinned tool digest
-    and finds drift (or an unverifiable schema), the task is failed fail-closed and
-    this event is emitted onto the append-only provenance chain, keyed by the task
-    plus its ``target_server_id`` (task_ids are unique only per-upstream).
+    and finds drift (or an unverifiable schema), this event is emitted onto the
+    append-only provenance chain, keyed by the task plus its
+    ``target_server_id`` (task_ids are unique only per-upstream).
+
+    ``refused`` says whether the task was failed, which the mode of the pin's scope
+    decides (ADR-033 §4); a schema that cannot be verified is refused in every mode.
+    ``change`` is that of :class:`DigestMismatchEvent`, or None for such a schema.
     """
 
     task_id: str
@@ -110,3 +115,5 @@ class DigestMismatchInTask(DomainEvent):
     tool_name: str = ""
     expected_digest: str = ""
     observed_digest: str | None = None
+    refused: bool = True
+    change: dict[str, Any] | None = None

@@ -311,7 +311,9 @@ class DigestMismatchEvent(DomainEvent):
         expected_upstream: The upstream identity the pin was bound to, when the
             mismatch is the upstream having changed (#1802); None otherwise.
         observed_upstream: The upstream identity that served the tool then.
-        refused: Whether the change is refused. None on an event older than the field.
+        refused: Whether the change is refused and the tool withheld. Under ``block``
+            a plain description change can be served (``description_changes: record``).
+            None on an event older than the field.
         change: What changed (ADR-033 §3): ``class``, ``reason`` and what it names,
             ``screen_version``, and the three digests ``expected`` and ``observed``.
             The class of a single-digest or unreadable pin is None, and the reason says
