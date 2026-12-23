@@ -232,15 +232,15 @@ def test_another_upstream_is_withheld_from_every_listing(tmp_path: Path, make: A
 
 
 @pytest.mark.parametrize("name", CHANGES)
-def test_no_hangar_tool_says_what_changed(tmp_path: Path, name: str) -> None:
+def test_no_hangar_tool_says_what_changed(tmp_path: Path, name: str, monkeypatch: pytest.MonkeyPatch) -> None:
     """T13."""
     from mcp_hangar.application.queries import GetMcpServerQuery
     from mcp_hangar.application.queries.handlers import GetMcpServerHandler
 
     with approved(tmp_path) as (door, _events):
         ctx = get_context()
-        ctx.query_bus._handlers.pop(GetMcpServerQuery, None)  # the bus outlives a gateway in this process
-        ctx.query_bus.register(GetMcpServerQuery, GetMcpServerHandler(ctx.repository))
+        # The bus outlives a gateway in this process, so the handler is taken off it again.
+        monkeypatch.setitem(ctx.query_bus._handlers, GetMcpServerQuery, GetMcpServerHandler(ctx.repository))
         pin(three_digest_pin(served()))
         serve(door, **CHANGES[name][0])
 
