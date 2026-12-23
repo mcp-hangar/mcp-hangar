@@ -1409,14 +1409,28 @@ def _register_config_withdrawals(
     ``withdrawn_resources:`` withdraw the other two kinds through the same
     overlay (#1028). Resources are named by their UPSTREAM uri, the form the
     policy patterns and the ``ui://`` guard also read.
+
+    Raises:
+        ConfigurationError: A list is not a list of names (#2434). It used to be
+            skipped without a log line, and what it named was still served. An
+            empty key (YAML null) withdraws nothing, as an empty ``pins:`` pins
+            nothing.
     """
+    scope = "tool_projection" if tenant_id is None else f"tool_projection.tenant_overrides.{tenant_id}"
     for key, kind in _WITHDRAWAL_KEYS.items():
-        names = block.get(key, [])
-        if not isinstance(names, list):
+        names = block.get(key)
+        if names is None:
             continue
-        for name in names:
+        where = f"mcp_servers.{mcp_server_id}.{scope}.{key}"
+        if not isinstance(names, list):
+            raise ConfigurationError(
+                f"Invalid {where}: expected a list of {kind} names, got {type(names).__name__} {names!r}"
+            )
+        for index, name in enumerate(names):
             if not (isinstance(name, str) and name):
-                continue
+                raise ConfigurationError(
+                    f"Invalid {where}[{index}]: expected a {kind} name, got {type(name).__name__} {name!r}"
+                )
             tp_registry.set_config_withdrawal(mcp_server_id, name, tenant_id=tenant_id, kind=kind)
             logger.debug(
                 "config_withdrawal_registered",
