@@ -11,9 +11,9 @@ This module is part of the compliance layer.
 """
 
 import json
-import re
 from collections.abc import Mapping
 from datetime import UTC, datetime
+from unicodedata import category
 
 from mcp_hangar import __version__
 from mcp_hangar.application.event_handlers.audit_handler import AuditRecord
@@ -91,9 +91,9 @@ _SEVERITY_MAP: dict[str, int] = {
 #: The longest `msg` and `flexString1` the CEF dictionary allows, in characters.
 _MAX_TEXT = 1023
 
-#: The control characters CEF has no escape for, and the line breaks besides CR and LF
-#: that a reader may split a record at.
-_UNPRINTABLE = re.compile("[\x00-\x09\x0b\x0c\x0e-\x1f\x7f-\x9f\u2028\u2029]")
+#: The Unicode categories CEF has no escape for, CR and LF apart: a control character,
+#: and the line and paragraph separators a reader may split a record at.
+_UNPRINTABLE = frozenset({"Cc", "Zl", "Zp"})
 
 
 def _escape_header(value: str) -> str:
@@ -124,7 +124,9 @@ def _escape_extension_value(value: str) -> str:
     Returns:
         Escaped string safe for CEF extension value.
     """
-    visible = _UNPRINTABLE.sub(lambda match: f"\\u{ord(match.group()):04x}", value)
+    visible = "".join(
+        f"\\u{ord(char):04x}" if char not in "\r\n" and category(char) in _UNPRINTABLE else char for char in value
+    )
     return visible.replace("\\", "\\\\").replace("=", "\\=").replace("\n", "\\n").replace("\r", "\\r")
 
 
