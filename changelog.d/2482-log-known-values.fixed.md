@@ -1,0 +1,1 @@
+**core:** a server's log (`GET /api/mcp_servers/{id}/logs`) no longer holds the server's own arguments and `env` values. Each value of four characters or more that the server prints is replaced by `[REDACTED:<name>]`, where the name is that of the option or the variable. Redaction by shape is unchanged. See the upgrade note

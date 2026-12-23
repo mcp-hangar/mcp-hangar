@@ -51,7 +51,7 @@ BANNERS = {
 
 
 def _upstream(banner: str) -> dict[str, Any]:
-    return _server(env={"MOCK_STDERR_BANNER": banner})
+    return _server(env={"MOCK_STDERR_BANNER": banner.replace(" ", "_")})
 
 
 def _config(phase: str) -> dict[str, Any]:
