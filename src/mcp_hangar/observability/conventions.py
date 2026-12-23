@@ -89,7 +89,7 @@ class MCP:
     #: Tool call duration in milliseconds (use histogram metric instead when possible).
     TOOL_DURATION_MS = "mcp.tool.duration_ms"
 
-    #: Result status of the tool call ("success", "error", "timeout", "blocked").
+    #: Result status of the tool call ("success", "error", "input_required", "denied").
     TOOL_STATUS = "mcp.tool.status"
 
     #: MCP protocol session identifier.
