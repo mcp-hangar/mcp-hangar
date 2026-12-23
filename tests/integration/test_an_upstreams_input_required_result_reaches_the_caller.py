@@ -26,7 +26,16 @@ from typing import Any, ClassVar
 
 from mcp_types.methods import serialize_server_result
 
-from tests.integration._front_door_harness import LEGACY, MODERN, TENANT_A, TENANT_B, Upstream, front_door, jsonrpc
+from tests.integration._front_door_harness import (
+    LEGACY,
+    MODERN,
+    SERVER,
+    TENANT_A,
+    TENANT_B,
+    Upstream,
+    front_door,
+    jsonrpc,
+)
 
 TOOL = "ask"
 OTHER = "other"
@@ -221,7 +230,6 @@ def test_a_retry_is_governed_like_any_call() -> None:
     """A deny that lands between the rounds refuses the retry; the state is no pass."""
     from mcp_hangar.domain.services.tool_access_resolver import get_tool_access_resolver
     from mcp_hangar.domain.value_objects import ToolAccessPolicy
-    from tests.integration._front_door_harness import SERVER
 
     with _door() as door:
         sealed = _input_required(door)["requestState"]
@@ -256,6 +264,22 @@ def test_a_legacy_caller_gets_a_tool_error_that_says_why() -> None:
         assert not forwarded, forwarded
 
 
+def test_hangar_call_reports_the_call_as_not_completed_and_carries_no_state() -> None:
+    """``hangar_call`` has no second round (#2426): not a success, and no state the caller cannot use (#2429)."""
+    upstream = type("_Asking", (_AskingUpstream,), {"received": [], "ids": []})
+    calls = [{"mcp_server": SERVER, "tool": TOOL, "arguments": {}}]
+    with front_door((TOOL,), topology="egress", upstream_class=upstream) as door:
+        response = door.call(TENANT_A, "hangar_call", {"calls": calls})
+        payload = jsonrpc(response)
+
+        assert door.upstream.received, payload
+        assert STATE not in response.text
+        batch = json.loads(payload["result"]["content"][0]["text"])
+        assert (batch["success"], batch["succeeded"], batch["failed"]) == (False, 0, 1)
+        assert batch["results"][0]["error_type"] == "InputRequiredNotSupported"
+        assert batch["results"][0]["result"] is None
+
+
 def test_a_legacy_prompt_caller_gets_an_error_that_says_why() -> None:
     from mcp_hangar.fastmcp_server.input_required_relay import UNSUPPORTED_TEXT
 
@@ -279,7 +303,6 @@ def test_an_egress_policy_reads_the_answers_and_passes_the_ones_it_allows() -> N
     """#2342 lifts the #2313 refusal: the L7 scan reads inputResponses, in Enforce and in Audit."""
     from mcp_hangar.domain.policies.egress_l7 import ArgumentRules, L7Policy, PolicyMode, ToolAction
     from mcp_hangar.server.context import get_context
-    from tests.integration._front_door_harness import SERVER
 
     for mode in (PolicyMode.ENFORCE, PolicyMode.AUDIT):
         with _door() as door:
@@ -308,7 +331,6 @@ def test_an_egress_policy_reads_the_answers_and_passes_the_ones_it_allows() -> N
 def test_the_l7_size_limit_counts_the_answers() -> None:
     from mcp_hangar.domain.policies.egress_l7 import ArgumentRules, L7Policy, ToolAction
     from mcp_hangar.server.context import get_context
-    from tests.integration._front_door_harness import SERVER
 
     with _door() as door:
         # Room for the empty arguments, not for the arguments and the answer.

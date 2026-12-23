@@ -21,6 +21,8 @@ from dataclasses import dataclass, replace
 from functools import partial
 from typing import Any, Literal, TypeVar, cast
 
+from mcp_types.methods import is_input_required
+
 from ....application.commands import InvokeToolCommand, StartMcpServerCommand
 from ....application.group_events import publish_group_events
 from ....application.read_models.tool_projection import get_tool_projection_registry
@@ -116,6 +118,14 @@ _TENANT_QUOTA_MESSAGES = {
     CONCURRENCY: "This tenant's execution budget is exhausted: too many calls in flight",
     RATE: "This tenant's execution budget is exhausted: calls started too fast",
 }
+
+#: What a caller is told when the upstream answered with a request for input
+#: this path has no second round to carry (#2429), and the code it is told with.
+INPUT_REQUIRED_UNSUPPORTED = "InputRequiredNotSupported"
+INPUT_REQUIRED_UNSUPPORTED_TEXT = (
+    "The upstream needs input from the client to answer this call, and hangar_call cannot carry that "
+    "request. The front door's flat tools/call can, with protocol revision 2026-07-28."
+)
 
 #: Refusals that mean the gate machinery broke, not that it said no: `error`,
 #: not `deny` (ADR-029 s5). The call stops either way.
@@ -3158,6 +3168,18 @@ class BatchExecutor:
             else:
                 _l7_decision(l7_holder[0])
 
+        # Build retry metadata if retries were used
+        retry_meta = None
+        if retry_result:
+            retry_meta = RetryMetadata(
+                attempts=retry_result.attempt_count,
+                retries=[a.error_type for a in retry_result.attempts],
+                total_time_ms=retry_result.total_time_s * 1000,
+            )
+
+        if is_input_required(result) and not call.relays_input_required:
+            return _input_required_unsupported(call, call_start, retry_meta)
+
         # Interceptor mutators (response): transform the returned result payload
         # after a successful invoke, before building the success CallResult.
         # Empty pipeline (default) returns it unchanged. A result over the read
@@ -3177,15 +3199,6 @@ class BatchExecutor:
             retry_attempts=retry_result.attempt_count if retry_result else 1,
         )
 
-        # Build retry metadata if retries were used
-        retry_meta = None
-        if retry_result:
-            retry_meta = RetryMetadata(
-                attempts=retry_result.attempt_count,
-                retries=[a.error_type for a in retry_result.attempts],
-                total_time_ms=retry_result.total_time_s * 1000,
-            )
-
         return CallResult(
             index=call.index,
             call_id=call.call_id,
@@ -3195,6 +3208,26 @@ class BatchExecutor:
             retry_metadata=retry_meta,
             served_by=dispatch_server_id,
         )
+
+
+def _input_required_unsupported(call: CallSpec, call_start: float, retry_meta: RetryMetadata | None) -> CallResult:
+    """The result of a call whose upstream asked for input its caller cannot be handed (#2429).
+
+    Nothing of the upstream's answer is kept: its ``requestState`` is of no use
+    without a retry. The member answered, so it is healthy.
+    """
+    elapsed_ms = (time.perf_counter() - call_start) * 1000
+    _log_call_failure(call, INPUT_REQUIRED_UNSUPPORTED_TEXT, INPUT_REQUIRED_UNSUPPORTED, elapsed_ms)
+    return CallResult(
+        index=call.index,
+        call_id=call.call_id,
+        success=False,
+        error=INPUT_REQUIRED_UNSUPPORTED_TEXT,
+        error_type=INPUT_REQUIRED_UNSUPPORTED,
+        elapsed_ms=elapsed_ms,
+        member_outcome=MemberOutcome.HEALTHY,
+        retry_metadata=retry_meta,
+    )
 
 
 def _upstream_result_of(error: BaseException | None) -> dict[str, Any] | None:
@@ -3449,7 +3482,9 @@ def format_result_dict(result: CallResult) -> dict[str, Any]:
         d["retry_metadata"] = result.retry_metadata.to_dict()
 
     if result.upstream_result is not None:
-        d["upstream_result"] = result.upstream_result
+        # As the upstream sent it (#1900), but for a state this path cannot send back (#2429).
+        asks = is_input_required(result.upstream_result)
+        d["upstream_result"] = {k: v for k, v in result.upstream_result.items() if not (asks and k == "requestState")}
 
     if result.refusal_meta is not None:
         d["_meta"] = result.refusal_meta

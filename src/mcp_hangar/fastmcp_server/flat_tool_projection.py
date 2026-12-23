@@ -1391,6 +1391,7 @@ def register_flat_tool_handlers(mcp: FastMCP) -> None:
                             client_request=ClientRequest.of(mcp_ctx, call_id),
                             upstream_input=upstream_input,
                             pinned_member=pinned,
+                            relays_input_required=True,  # by `_answer` below (#2313)
                         )
                     ],
                     max_concurrency=1,
