@@ -1,5 +1,94 @@
 # Upgrading MCP Hangar
 
+## Upgrade to 2.44.0
+
+### A pin with three digests cannot be read by an older release
+
+A pin can now be a mapping instead of a single SHA-256:
+
+```yaml
+tool_projection:
+  pins:
+    read_item:
+      structure: <sha256>
+      description: <sha256>
+      annotations: <sha256>
+```
+
+Nothing changes until you write one, by hand or with `mcp-hangar pin`. A single-digest pin keeps its value and its behaviour, and nothing converts it for you. Before you write the first mapping:
+
+- **A rollback withholds the tool.** An older release reads a mapping as an unreadable pin. Under `block`, the default, it refuses every call of that tool and leaves it out of the listings. Under `warn` and `audit` it serves the tool and reports a mismatch. Put the single digests back before you roll back.
+- **A fleet of mixed versions does the same on its older replicas.** Upgrade every replica first, then write the mapping. An older replica that starts beside newer ones on a shared event store also records the pin in the pin ledger as 64 zeros, and the next newer replica to start records it again.
+- **`mcp-hangar pin` of an older release does not know the new form.** Its `pin --write` replaces the mapping with a single digest.
+
+`digest` next to `pinned_digest` on `hangar_tools`, `hangar_details` and REST is in the form of that pin. For a tool pinned with a mapping it is one digest over the three.
+
+One change needs no pin. A tool whose `annotations` hold a value RFC 8785 cannot represent, such as an integer above 2^53 that a double does not hold exactly, is now withheld from every listing and its calls are refused, in every mode and whether or not it is pinned. The log line `tool_definition_withheld` names it.
+
+### A pinned task's result follows its scope, and a pin of another upstream withholds the tool
+
+- **Under `warn` and `audit`, the result of a pinned task is handed out after its tool changed, and the mismatch is recorded.** It was refused in every mode. The mode is the one set when the result is read. To keep refusing it, set `block`.
+- **Under `block`, a tool whose pin names another upstream is left out of the listings and shown as withheld on REST.** A call was already refused; on a front door it now gets `-32601`, as for a name that does not exist. The result of its task is refused too. Pin the tool again if the move was meant.
+- **A pinned task is held to every pin of its call, those of a group included.** It was held to one. A task created through a group with a pin was always refused its result; it is now handed out while the tool matches.
+- **An older release does not know `description_changes`.** It ignores the key and refuses a plain description change, or does not start in strict configuration mode. Remove the key before you roll back.
+
+### `mcp-hangar pin` writes pins an older release cannot read
+
+`pin --write`, `pin --upgrade` and `init` write a pin as a mapping of three digests. An older release withholds a tool pinned that way under `block`. Upgrade every replica before you run them, and restore the previous file, which `pin` keeps as `<config>.bak`, before a rollback.
+
+- **`pin` prints the new form.** A script that reads `digests` from `pin --json` gets a mapping for each tool instead of a string.
+- **`annotations` are pinned too.** An upstream that changes only a tool's `annotations` now drifts from a pin written by this release.
+- **`pin --upgrade` leaves some pins.** It converts a pin only when the tool still matches it and serves no `annotations` and no `outputSchema: {}`. Review each pin it lists, then approve it with `--write`, or by hand for a group or a tenant.
+
+### The discovery listings hide `env` values, and show the command to approvers only
+
+This concerns you if discovery is enabled and servers wait for approval (`auto_register: false`) or land in quarantine, and their definitions carry credentials in `command` or `env`.
+
+In every release from 1.0.0 to 2.43.0, `GET /api/discovery/pending` and `GET /api/discovery/quarantined` returned the whole definition of a waiting server, its `command` with all arguments and its `env` values included. Since 2.2.0 both routes need `discovery:read`, which the built-in roles `viewer`, `auditor`, `developer`, `provider-admin` and `admin` hold. Now:
+
+- `env` lists the variable names, and every value reads `[REDACTED]`, for every caller.
+- `command` is complete only for a caller with `discovery:approve`: `provider-admin`, `admin`, and custom roles that hold it. For anyone else `command` holds the program alone and `argument_count` says how many arguments follow.
+
+**Rotate credentials that others may have read.** If a waiting or quarantined server had a credential in its `command` or `env`, treat it as seen by everyone who held `discovery:read` while it waited, and replace it.
+
+A script that reads the full command from these routes needs a key with `discovery:approve`. One that reads an `env` value has to take it from the source of the definition. Approving with `definition_digest` works as before.
+
+### A failed start no longer returns what the server printed
+
+This concerns you if you run servers as a process or a container (`mode: subprocess`, `docker` or `container`), and callers other than you can call their tools or start them. For the answers a server gives to `initialize` and `tools/list` it also concerns remote servers.
+
+In every release from 1.0.0 to 2.43.0, a caller whose call or start failed could be sent text from the server: the first line of its stderr in the error message, up to 2000 characters of it in `details.stderr`, and the message of an error the server answered with. A failed image build (`build.dockerfile`) returned the first 500 characters of the build output. A program that rejects its command line often prints the argument it rejects, so a credential passed in `args` could be part of it. The same message was stored in `ToolInvocationFailed` and similar events, in the event store and on `/api/ws/events`. Now:
+
+- The caller and the events get a fixed text, the exit code and a suggestion, for example `MCP initialization failed: the server closed its output before it answered (exit code 2)`.
+- `details.stderr` is no longer returned. `details.exit_code` and `details.suggestion` are.
+- What the server printed is in its log: `GET /api/mcp_servers/{id}/logs`, redacted as before. `mcp-hangar init` still shows the last line to the operator who runs it.
+
+**Rotate credentials that others may have read.** If a server that takes a credential in `args` or `env` has failed to start, or has died during a call, look at its error messages and at the events you store. Treat a credential you find there as seen by the callers of that server and by everyone who reads the events, and replace it. Events already stored are not rewritten.
+
+A client that parses the stderr out of the error has to read the server's log instead. That needs a key that may read the server.
+
+### The configuration routes show a command as program and argument count
+
+This concerns you if you read `GET /api/config`, `GET /api/config/diff` or `POST /api/config/export`, or give someone else a key with `config:read`. Of the built-in roles only `admin` holds it; a custom role can hold it too.
+
+In releases up to and including 2.43.0 these routes returned the whole `command` of every server, arguments included, while the `env` values beside it were redacted. Now `command` holds the program alone and `argument_count` says how many arguments follow.
+
+**An export no longer restores a command.** If you use `POST /api/config/export` to rebuild `config.yaml`, take the commands from your own configuration file, or use `POST /api/config/backup`: the file it writes beside the configuration still holds the whole command. `GET /api/config/diff` still reports `has_diff: true` when only the text of an argument changed, with an empty `diff`, because the changed text is not shown.
+
+Since 2.28.0 a configuration whose `args` was not a list of strings was also refused with a message that repeated the value of `args`, in the answer to the reload, in the log, and in the `ConfigurationReloadFailed` event on `/api/ws/events`. It now names the type only.
+
+**Rotate credentials that others may have read.** If a server takes a credential in `command` or `args`, treat it as seen by everyone who held `config:read`, and replace it. If a reload was refused for its `args`, do the same for whoever could read the log or the events at the time.
+
+### A server's log redacts the arguments and `env` values the server was given
+
+This concerns you if a server takes a credential in `args`, `command` or `env`, and callers other than you can read its log. `GET /api/mcp_servers/{id}/logs` needs a permission to read the server, which the built-in roles `viewer`, `developer`, `kubernetes-operator`, `provider-admin` and `admin` hold.
+
+In releases up to and including 2.43.0 the log redacted only what looks like a credential. A plain value that the server printed, for example in `unknown option --token=<value>`, was served as it was. Now each argument value and each `env` value of four characters or more reads `[REDACTED:<name>]`, for example `unknown option --token=[REDACTED:token]`. The name of the option or variable stays.
+
+This holds for every value, not only for secrets: a path or a mode passed as an argument is replaced in the log as well. A value under eight characters is replaced only where it stands as a word of its own. Variables the server inherits from the gateway's own environment are redacted by shape only, as before.
+
+**Rotate credentials that others may have read.** If a server prints its arguments or its environment, treat the credentials among them as seen by everyone who could read that server's log, and replace them. The log is kept in memory, so a restart of the gateway clears it.
+
 ## Upgrade to 2.43.0
 
 ### A server created over REST starts without an earlier server's stored tool-access policy
