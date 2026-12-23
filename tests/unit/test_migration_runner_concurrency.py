@@ -15,12 +15,15 @@ openers also raced on `PRAGMA journal_mode = WAL` with immediate
 from __future__ import annotations
 
 import json
+import os
+import selectors
 import sqlite3
 import subprocess
 import sys
 import threading
 import time
 from pathlib import Path
+from types import TracebackType
 
 import pytest
 
@@ -59,14 +62,30 @@ MIGRATIONS: list[dict] = [
 ]
 
 _WORKER = """
-import json, sys, time
-from mcp_hangar.infrastructure.persistence.database_common import MigrationRunner, SQLiteConfig, SQLiteConnectionFactory
-db_path, go_at, migrations, table = sys.argv[1], float(sys.argv[2]), json.loads(sys.argv[3]), sys.argv[4]
-factory = SQLiteConnectionFactory(SQLiteConfig(path=db_path))
-delay = go_at - time.time()
-if delay > 0:
-    time.sleep(delay)
-print(MigrationRunner(factory, migrations, table_name=table).run())
+import json, sys, traceback
+from mcp_hangar.infrastructure.persistence.database_common import (
+    MigrationRunner,
+    SQLiteConfig,
+    SQLiteConnectionFactory,
+)
+
+migrations = json.loads(sys.argv[1])
+table = sys.argv[2]
+print(json.dumps({"ready": True}), flush=True)
+for line in sys.stdin:
+    db_path = line.strip()
+    if not db_path:
+        break
+    factory = SQLiteConnectionFactory(SQLiteConfig(path=db_path))
+    try:
+        applied = MigrationRunner(factory, migrations, table_name=table).run()
+    except BaseException:
+        payload = {"error": traceback.format_exc()[-1500:]}
+    else:
+        payload = {"applied": applied}
+    finally:
+        factory.close()
+    print(json.dumps(payload), flush=True)
 """
 
 
@@ -148,27 +167,138 @@ def _run_threads(path: Path, count: int) -> tuple[list[int], list[BaseException]
     return results, errors
 
 
-def _run_processes(path: Path, count: int = 6, lead_time_s: float = 0.8) -> tuple[int, list[str]]:
-    """Run `count` subprocesses on one file, started on a shared clock."""
-    go_at = time.time() + lead_time_s
-    procs = [
-        subprocess.Popen(
-            [sys.executable, "-c", _WORKER, str(path), str(go_at), json.dumps(MIGRATIONS), TABLE],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-        )
-        for _ in range(count)
-    ]
-    applied = 0
-    failures: list[str] = []
-    for idx, proc in enumerate(procs):
-        out, err = proc.communicate(timeout=60)
-        if proc.returncode != 0:
-            failures.append(f"process {idx} (rc={proc.returncode}):\n{err[-1500:]}")
-        else:
-            applied += int(out.strip())
-    return applied, failures
+class _WorkerPool:
+    """Reusable pool of worker subprocesses that pay Python/package import cost once.
+
+    Each worker imports `database_common` once at startup and waits on stdin for
+    a database path per round. Reusing workers across rounds avoids spawning
+    dozens of cold Python interpreters (which exceeded the 60s timeout on loaded
+    CI runners) and releases all workers together after imports are done.
+    """
+
+    def __init__(self, count: int = 6, startup_timeout_s: float = 30.0) -> None:
+        self._count = count
+        self._startup_timeout_s = startup_timeout_s
+        self._procs: list[subprocess.Popen[bytes]] = []
+        self._buffers: list[bytearray] = []
+
+    def __enter__(self) -> _WorkerPool:
+        self._procs = [
+            subprocess.Popen(
+                [sys.executable, "-c", _WORKER, json.dumps(MIGRATIONS), TABLE],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                bufsize=0,
+            )
+            for _ in range(self._count)
+        ]
+        self._buffers = [bytearray() for _ in range(self._count)]
+        try:
+            replies = self._read_replies(timeout_s=self._startup_timeout_s)
+            for idx, reply in enumerate(replies):
+                if not reply.get("ready"):
+                    raise RuntimeError(f"worker {idx} failed to start: {reply!r}")
+        except BaseException:
+            self._shutdown()
+            raise
+        return self
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: TracebackType | None,
+    ) -> None:
+        self._shutdown()
+
+    def _shutdown(self) -> None:
+        for proc in self._procs:
+            if proc.stdin is not None and not proc.stdin.closed:
+                try:
+                    proc.stdin.close()
+                except OSError:
+                    pass
+        for proc in self._procs:
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=5)
+            for pipe in (proc.stdout, proc.stderr):
+                if pipe is not None and not pipe.closed:
+                    pipe.close()
+        self._procs = []
+        self._buffers = []
+
+    def _read_replies(self, timeout_s: float) -> list[dict[str, object]]:
+        deadline = time.monotonic() + timeout_s
+        results: list[dict[str, object] | None] = [None] * len(self._procs)
+        pending: set[int] = set()
+
+        for idx, buf in enumerate(self._buffers):
+            newline = buf.find(b"\n")
+            if newline != -1:
+                line = bytes(buf[:newline])
+                del buf[: newline + 1]
+                results[idx] = json.loads(line.decode("utf-8"))
+            else:
+                pending.add(idx)
+
+        with selectors.DefaultSelector() as sel:
+            for idx in pending:
+                stdout = self._procs[idx].stdout
+                assert stdout is not None
+                sel.register(stdout.fileno(), selectors.EVENT_READ, idx)
+
+            while pending:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError(f"workers {sorted(pending)} did not reply within {timeout_s:.1f}s")
+                events = sel.select(timeout=remaining)
+                if not events:
+                    continue
+                for key, _ in events:
+                    idx = int(key.data)
+                    chunk = os.read(key.fd, 4096)
+                    if not chunk:
+                        sel.unregister(key.fd)
+                        pending.remove(idx)
+                        proc = self._procs[idx]
+                        proc.wait(timeout=5)
+                        err = proc.stderr.read().decode("utf-8", errors="replace") if proc.stderr else ""
+                        results[idx] = {"error": f"exited unexpectedly (rc={proc.returncode}):\n{err[-1500:]}"}
+                        continue
+                    buf = self._buffers[idx]
+                    buf.extend(chunk)
+                    newline = buf.find(b"\n")
+                    if newline != -1:
+                        line = bytes(buf[:newline])
+                        del buf[: newline + 1]
+                        sel.unregister(key.fd)
+                        pending.remove(idx)
+                        results[idx] = json.loads(line.decode("utf-8"))
+
+        return [r for r in results if r is not None]
+
+    def run_round(self, path: Path, timeout_s: float = 30.0) -> tuple[int, list[str]]:
+        """Dispatch `path` to every worker together and collect applied counts and failures."""
+        payload = f"{path}\n".encode()
+        for proc in self._procs:
+            assert proc.stdin is not None
+            proc.stdin.write(payload)
+            proc.stdin.flush()
+
+        applied = 0
+        failures: list[str] = []
+        for idx, reply in enumerate(self._read_replies(timeout_s=timeout_s)):
+            if "error" in reply:
+                failures.append(f"process {idx}:\n{reply['error']}")
+            else:
+                count = reply["applied"]
+                assert isinstance(count, int)
+                applied += count
+        return applied, failures
 
 
 def test_concurrent_threads_apply_each_migration_once(tmp_path: Path) -> None:
@@ -191,22 +321,24 @@ def test_concurrent_threads_on_fresh_file_switch_to_wal_and_migrate(tmp_path: Pa
 
 
 def test_concurrent_processes_apply_each_migration_once(tmp_path: Path) -> None:
-    for round_idx in range(3):
-        path = _wal_file(tmp_path / f"procs_{round_idx}.db")
-        applied, failures = _run_processes(path, count=6, lead_time_s=1.0)
-        assert not failures, f"round {round_idx}:\n" + "\n---\n".join(failures)
-        assert applied == len(MIGRATIONS)
-        _assert_fully_migrated(path)
+    with _WorkerPool(count=6) as pool:
+        for round_idx in range(3):
+            path = _wal_file(tmp_path / f"procs_{round_idx}.db")
+            applied, failures = pool.run_round(path)
+            assert not failures, f"round {round_idx}:\n" + "\n---\n".join(failures)
+            assert applied == len(MIGRATIONS)
+            _assert_fully_migrated(path)
 
 
 def test_concurrent_processes_on_fresh_file_switch_to_wal_and_migrate(tmp_path: Path) -> None:
-    for round_idx in range(15):
-        path = tmp_path / f"fresh_procs_{round_idx}.db"
-        applied, failures = _run_processes(path, count=6, lead_time_s=0.8)
-        assert not failures, f"round {round_idx}:\n" + "\n---\n".join(failures)
-        assert applied == len(MIGRATIONS)
-        assert _journal_mode(path) == "wal"
-        _assert_fully_migrated(path)
+    with _WorkerPool(count=6) as pool:
+        for round_idx in range(15):
+            path = tmp_path / f"fresh_procs_{round_idx}.db"
+            applied, failures = pool.run_round(path)
+            assert not failures, f"round {round_idx}:\n" + "\n---\n".join(failures)
+            assert applied == len(MIGRATIONS)
+            assert _journal_mode(path) == "wal"
+            _assert_fully_migrated(path)
 
 
 def test_wal_switch_raises_within_busy_timeout_when_locked(tmp_path: Path) -> None:
