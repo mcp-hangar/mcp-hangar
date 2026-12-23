@@ -23,6 +23,11 @@ import structlog
 
 from mcp_hangar.application.event_handlers.logging_handler import LoggingEventHandler
 from mcp_hangar.domain.events import (
+    AuthenticationSucceeded,
+    AuthorizationGranted,
+    BatchCallCompleted,
+    BatchInvocationCompleted,
+    BatchInvocationRequested,
     DomainEvent,
     HealthCheckFailed,
     McpServerDegraded,
@@ -194,8 +199,8 @@ class TestAtDebug:
         assert "identity_context" not in lines[0]
 
 
-#: The level each event type was logged at before this change. The handler's
-#: mapping is not read to build this table -- that would pass by construction.
+#: The level each event type is logged at; the batch rows changed in #2395. The
+#: handler's mapping is not read to build this table -- that would pass by construction.
 LEVEL_BEFORE: list[tuple[DomainEvent, str]] = [
     (McpServerDegraded(mcp_server_id="m", consecutive_failures=3, total_failures=5, reason="x"), "warning"),
     (ProviderDegraded(mcp_server_id="m", consecutive_failures=3, total_failures=5, reason="x"), "warning"),
@@ -208,6 +213,28 @@ LEVEL_BEFORE: list[tuple[DomainEvent, str]] = [
     (McpServerStateChanged(mcp_server_id="m", old_state="cold", new_state="ready"), "info"),
     (McpServerIdleDetected(mcp_server_id="m", idle_duration_s=1.0, last_used_at=0.0), "info"),
     (TaskFailed(task_id="t-1"), "info"),
+    # A front-door call is a batch of one; its call line records it (#2395).
+    (
+        BatchInvocationRequested(
+            batch_id="b", call_count=1, mcp_servers=["m"], max_concurrency=1, timeout=1.0, fail_fast=False
+        ),
+        "debug",
+    ),
+    (
+        BatchCallCompleted(
+            batch_id="b", call_id="c", call_index=0, mcp_server_id="m", tool_name="t", success=False, elapsed_ms=1.0
+        ),
+        "debug",
+    ),
+    (BatchInvocationCompleted(batch_id="b", total=1, succeeded=0, failed=1, elapsed_ms=1.0), "debug"),
+    # The one authentication line and the authorization line a successful call keeps at INFO (#2395).
+    (AuthenticationSucceeded(principal_id="p", principal_type="user", auth_method="jwt", source_ip="ip"), "info"),
+    (
+        AuthorizationGranted(
+            principal_id="p", action="invoke", resource_type="tool", resource_id="t", granted_by_role="r"
+        ),
+        "info",
+    ),
 ]
 
 

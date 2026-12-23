@@ -1881,7 +1881,8 @@ class BatchExecutor:
                     )
                 )
 
-                logger.info(
+                # DEBUG: a front-door call is a batch of one, recorded by its call line (#2395).
+                logger.debug(
                     "batch_completed",
                     batch_id=batch_id,
                     total=len(calls),

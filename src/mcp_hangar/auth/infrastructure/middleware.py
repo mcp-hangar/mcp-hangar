@@ -190,7 +190,8 @@ class AuthenticationMiddleware:
             )
         )
 
-        logger.info(
+        # DEBUG: the AuthenticationSucceeded event above records it at INFO (#2395).
+        logger.debug(
             "authentication_succeeded",
             principal_id=principal.id.value,
             auth_method=auth_method,

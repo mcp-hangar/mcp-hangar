@@ -248,7 +248,8 @@ class JWTAuthenticator(IAuthenticator):
 
         principal = self._claims_to_principal(claims)
 
-        logger.info(
+        # DEBUG: the AuthenticationSucceeded event records a success at INFO (#2395).
+        logger.debug(
             "jwt_authenticated",
             principal_id=principal.id.value,
             principal_type=principal.type.value,
