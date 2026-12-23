@@ -33,6 +33,8 @@ logger = get_logger(__name__)
 _STDERR_DRAIN_S = 1.0
 #: The most stderr collected from a process whose stdout reached EOF.
 _STDERR_DRAIN_MAX_BYTES = 64 * 1024
+#: How long to wait for an exit code once stdout and stderr are read.
+_EXIT_WAIT_S = 0.2
 #: Upstream notifications waiting for their router at most.
 _NOTIFICATION_BACKLOG = 256
 #: The most of one line read at a time, so a line past the limit is noticed within one chunk of it.
@@ -164,6 +166,11 @@ class StdioClient:
         #: This server's own read limit, set by `McpServer`; None reads with the process default.
         self.max_response_bytes: int | None = None
         self._last_stderr: str | None = None
+        #: Set by `hand_over_stderr`; until then this client reads stderr itself, once stdout ends.
+        self._stderr_lock = threading.Lock()
+        self._stderr_tail: Callable[[float], str] | None = None
+        self._stderr_sink: Callable[[str], None] | None = None
+        self._unclaimed_stderr = ""
         #: Upstream notifications, handed from the reader to their router (#1366).
         self._notifications: Queue[dict[str, Any] | None] | None = None
         self.reader_thread.start()
@@ -306,6 +313,37 @@ class StdioClient:
         except Full:
             logger.warning("stdio_client_notification_dropped", method=msg.get("method"))
 
+    def hand_over_stderr(self, tail: Callable[[float], str], sink: Callable[[str], None]) -> None:
+        """Leave the stderr pipe to the server's log reader (#2479).
+
+        Two readers of one pipe split its text between them, so what this client
+        read never reached the server's log. After this call it reads none:
+        ``tail(seconds)`` waits for the log reader to reach the end and returns
+        the last of what it read. A process that ended before this call may have
+        had its stderr read here already; ``sink`` is given that text, now or as
+        soon as it is read.
+        """
+        with self._stderr_lock:
+            self._stderr_tail, self._stderr_sink = tail, sink
+            missed, self._unclaimed_stderr = self._unclaimed_stderr, ""
+        if missed:
+            sink(missed.rstrip("\n"))
+
+    def _read_stderr(self, pipe: Any) -> str:
+        """What the process wrote to stderr, waiting no longer than the drain deadline."""
+        with self._stderr_lock:
+            tail = self._stderr_tail
+        if tail is not None:
+            return tail(_STDERR_DRAIN_S)
+        text = _drain_pipe(pipe, _STDERR_DRAIN_S, _STDERR_DRAIN_MAX_BYTES)
+        with self._stderr_lock:
+            sink = self._stderr_sink
+            if sink is None:
+                self._unclaimed_stderr = text
+        if sink is not None and text:
+            sink(text.rstrip("\n"))
+        return text
+
     def _capture_process_stderr(self) -> str | None:
         """Capture and log stderr from the process for debugging. Returns stderr text."""
         stderr_text = None
@@ -329,7 +367,7 @@ class StdioClient:
                     # keep running, and a descendant can hold stderr open.
                     # This thread would stay blocked, and the calls in flight
                     # would never be failed.
-                    err_text = _drain_pipe(stderr, _STDERR_DRAIN_S, _STDERR_DRAIN_MAX_BYTES).strip()
+                    err_text = self._read_stderr(stderr).strip()
                     if err_text:
                         # Log first 2000 chars to avoid log spam
                         if len(err_text) > 2000:
@@ -341,23 +379,26 @@ class StdioClient:
                         stderr_text = err_text
                 except Exception as read_err:  # noqa: BLE001 -- fault-barrier: stderr capture must not crash diagnostics
                     logger.debug("stdio_client_stderr_read_failed", error=str(read_err))
+            # Both pipes end a moment before the exit code can be read, and the
+            # start error reports it.
+            if rc is None:
+                try:
+                    self.process.wait(timeout=_EXIT_WAIT_S)
+                except subprocess.TimeoutExpired:
+                    pass  # it closed stdout and runs on
         except Exception as e:  # noqa: BLE001 -- fault-barrier: process diagnostics must not propagate
             logger.debug("stdio_client_capture_error", error=str(e))
         return stderr_text
 
     def _cleanup_pending(self, error_msg: str):
-        """Clean up all pending requests on shutdown or error."""
-        # Include stderr in error message if available
-        full_error = error_msg
-        if self._last_stderr:
-            # Extract first meaningful line from stderr for error message
-            first_line = self._last_stderr.split("\n")[0].strip()
-            if first_line:
-                full_error = f"{error_msg}: {first_line}"
+        """Fail every pending request with *error_msg*, on shutdown or error.
 
+        Without the process's stderr: this message goes to the caller and into
+        events. The stderr is in the server's log (#2479).
+        """
         with self.pending_lock:
             for pending in self.pending.values():
-                pending.result_queue.put({"error": {"code": -1, "message": full_error}})
+                pending.result_queue.put({"error": {"code": -1, "message": error_msg}})
             self.pending.clear()
 
     def call(self, method: str, params: dict[str, Any], timeout: float = 15.0) -> dict[str, Any]:
@@ -430,6 +471,10 @@ class StdioClient:
                 logger.error("stdio_client_write_failed", error=str(e))
                 with self.pending_lock:
                     self.pending.pop(request_id, None)
+                if isinstance(e, BrokenPipeError) and not self.closed:
+                    # The process is gone. Let the reader finish with its stderr,
+                    # which is what a failed start takes its suggestion from.
+                    self.reader_thread.join(timeout=_STDERR_DRAIN_S + _EXIT_WAIT_S)
                 raise ClientError(f"write_failed: {e}") from e
 
             try:

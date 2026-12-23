@@ -85,12 +85,21 @@ def subscribe_tool_projection(event_bus: EventBus, repository: IMcpServerReposit
     one again restores its last entries: see `subscribe_tool_projection_restore`,
     which has to be subscribed later.
     """
-    tool_projection_handler = ToolProjectionPopulationHandler(repository=repository, event_bus=event_bus)
+    from ..tools.batch.executor import owners_by_member
+
+    tool_projection_handler = ToolProjectionPopulationHandler(
+        repository=repository,
+        event_bus=event_bus,
+        owning_groups=lambda mcp_server_id: owners_by_member().get(mcp_server_id, ()),
+    )
     event_bus.subscribe(McpServerStarted, tool_projection_handler.handle, kind=HandlerKind.LOCAL_VIEW)
     tool_catalogue_changes.register_listener(tool_projection_handler.project)
     event_bus.subscribe(McpServerDeregistered, tool_projection_handler.handle_deregistered, kind=HandlerKind.PROJECTION)
     event_bus.subscribe(ConfigurationReloaded, tool_projection_handler.handle_left_locally, kind=HandlerKind.LOCAL_VIEW)
     event_bus.subscribe(McpServerHotUnloaded, tool_projection_handler.handle_left_locally, kind=HandlerKind.LOCAL_VIEW)
+    # What a pin approved is recorded from what this replica serves (#2445).
+    for changed in (ConfigurationReloaded, GroupMemberAdded):
+        event_bus.subscribe(changed, tool_projection_handler.handle_pins_or_groups_changed, kind=HandlerKind.LOCAL_VIEW)
     return tool_projection_handler
 
 

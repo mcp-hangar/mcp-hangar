@@ -5,7 +5,7 @@ sources, pending mcp_servers, quarantined mcp_servers, approve/reject.
 """
 
 import re
-from typing import cast
+from typing import Any, cast
 
 from starlette.requests import Request
 from starlette.routing import Route
@@ -17,8 +17,10 @@ from ...application.commands.discovery_commands import (
     TriggerSourceScanCommand,
     UpdateDiscoverySourceCommand,
 )
+from ...domain.contracts.authorization import AuthorizationRequest, GrantScope
 from ...domain.discovery import DiscoveryMode
 from ...domain.exceptions import McpServerNotFoundError
+from ...domain.security.argument_redaction import command_summary
 from ..context import get_context
 from .middleware import dispatch_command
 from .request_body import json_body, missing_fields
@@ -115,12 +117,65 @@ def _registered_source_ids() -> set[str] | None:
         return None
 
 
+def _may_approve(request: Request) -> bool:
+    """Whether this caller could approve a waiting server: `discovery:approve`, fleet-wide.
+
+    Asked of the authorizer itself, not of the guard: a caller who only lists is
+    not trying to approve, so no denial is recorded. As on the approve route, a
+    grant held within one tenant does not count, and with auth off everyone may.
+    """
+    auth_components = getattr(get_context(), "auth_components", None)
+    authz = getattr(auth_components, "authz_middleware", None)
+    if authz is None or not getattr(auth_components, "enabled", False):
+        return True
+    principal = getattr(getattr(request.state, "auth", None), "principal", None)
+    if principal is None or principal.is_anonymous():
+        return False
+    decision = authz.authorizer.authorize(
+        AuthorizationRequest(
+            principal=principal, action="approve", resource_type="discovery", resource_id="*", context={}
+        )
+    )
+    return bool(decision.allowed) and not GrantScope.of(decision).confined
+
+
+def _served(definition: dict[str, Any], *, full_command: bool) -> dict[str, Any]:
+    """A waiting definition as a listing shows it (#2477).
+
+    No `env` value, for any caller; the names stay. The whole command only when
+    *full_command*, because an approver decides on what will run. Otherwise the
+    program and the argument count, also in the pod annotation the command was
+    read from. The input is not changed: what an approval binds to and applies
+    is the definition itself.
+    """
+    connection = dict(definition["connection_info"])
+    if "env" in connection:
+        env = connection["env"]
+        connection["env"] = dict.fromkeys(env, "[REDACTED]") if isinstance(env, dict) else "[REDACTED]"
+    metadata = dict(definition["metadata"])
+    if not full_command:
+        if "command" in connection:
+            summary = command_summary(connection["command"])
+            extra = connection.pop("args", None)
+            summary["argument_count"] += len(extra) if isinstance(extra, list | tuple) else int(extra is not None)
+            connection.update(summary)
+        annotations = metadata.get("annotations")
+        if isinstance(annotations, dict):
+            metadata["annotations"] = {
+                name: " ".join(command_summary(value)["command"]) if str(name).endswith("/command") else value
+                for name, value in annotations.items()
+            }
+    return {**definition, "connection_info": connection, "metadata": metadata}
+
+
 async def list_pending(request: Request) -> HangarJSONResponse:
     """List mcp_servers pending approval.
 
     Returns:
         JSON with {"pending": [...]} array of discovered mcp_server dicts, each
-        with the ``definition_digest`` an approval binds to.
+        with the ``definition_digest`` an approval binds to. ``env`` values are
+        redacted; a caller without ``discovery:approve`` is shown the program
+        and ``argument_count`` instead of the whole command.
 
     Raises:
         DiscoveryNotConfiguredError: If discovery is not configured.
@@ -130,14 +185,22 @@ async def list_pending(request: Request) -> HangarJSONResponse:
     orchestrator = _require_orchestrator()
     pending = await run_in_threadpool(orchestrator.get_pending_mcp_servers)
     # `definition_digest` is what an approval binds to (#2109).
-    return HangarJSONResponse({"pending": [{**p.to_dict(), "definition_digest": p.definition_digest} for p in pending]})
+    full = await run_in_threadpool(_may_approve, request)
+    return HangarJSONResponse(
+        {
+            "pending": [
+                {**_served(p.to_dict(), full_command=full), "definition_digest": p.definition_digest} for p in pending
+            ]
+        }
+    )
 
 
 async def list_quarantined(request: Request) -> HangarJSONResponse:
     """List quarantined mcp_servers.
 
     Returns:
-        JSON with {"quarantined": {...}} dict of quarantined mcp_server info.
+        JSON with {"quarantined": {...}} dict of quarantined mcp_server info,
+        each definition shown as ``GET /pending`` shows it.
 
     Raises:
         DiscoveryNotConfiguredError: If discovery is not configured.
@@ -146,7 +209,12 @@ async def list_quarantined(request: Request) -> HangarJSONResponse:
 
     orchestrator = _require_orchestrator()
     quarantined = await run_in_threadpool(orchestrator.get_quarantined)
-    return HangarJSONResponse({"quarantined": quarantined})
+    full = await run_in_threadpool(_may_approve, request)
+    served = {
+        name: {**entry, "mcp_server": _served(entry["mcp_server"], full_command=full)}
+        for name, entry in quarantined.items()
+    }
+    return HangarJSONResponse({"quarantined": served})
 
 
 #: The parameter an approval binds itself with (#2109), and what it must look

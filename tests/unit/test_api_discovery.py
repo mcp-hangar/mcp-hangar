@@ -37,8 +37,7 @@ def _make_discovered_provider(name: str = "my-provider") -> Mock:
     provider.to_dict.return_value = {
         "name": name,
         "source_type": "docker",
-        "command": ["python", "-m", "my_provider"],
-        "url": None,
+        "connection_info": {"command": ["python", "-m", "my_provider"]},
         "mode": "subprocess",
         "discovered_at": "2026-01-01T12:00:00+00:00",
         "metadata": {"version": "1.0"},
@@ -54,7 +53,7 @@ def mock_orchestrator():
     orchestrator.get_pending_mcp_servers.return_value = [_make_discovered_provider("pending-1")]
     orchestrator.get_quarantined.return_value = {
         "bad-provider": {
-            "provider": {"name": "bad-provider"},
+            "mcp_server": {"name": "bad-provider", "connection_info": {}, "metadata": {}},
             "reason": "failed security validation",
             "quarantine_time": "2026-01-01T10:00:00+00:00",
         }
@@ -82,6 +81,7 @@ def mock_context(mock_orchestrator):
     """Mock ApplicationContext with discovery_orchestrator."""
     ctx = Mock()
     ctx.discovery_orchestrator = mock_orchestrator
+    ctx.auth_components = None
     ctx.command_bus = Mock()
     ctx.query_bus = Mock()
     return ctx

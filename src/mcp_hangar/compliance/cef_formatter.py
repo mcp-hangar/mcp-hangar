@@ -10,11 +10,14 @@ Reference: ArcSight Common Event Format (CEF) Rev 25.
 This module is part of the compliance layer.
 """
 
+import json
 from collections.abc import Mapping
 from datetime import UTC, datetime
+from unicodedata import category
 
 from mcp_hangar import __version__
 from mcp_hangar.application.event_handlers.audit_handler import AuditRecord
+from mcp_hangar.logging_config import truncate_text
 
 from .refusal import (
     CALLER_ROLES,
@@ -85,6 +88,14 @@ _SEVERITY_MAP: dict[str, int] = {
 }
 
 
+#: The longest `msg` and `flexString1` the CEF dictionary allows, in characters.
+_MAX_TEXT = 1023
+
+#: The Unicode categories CEF has no escape for, CR and LF apart: a control character,
+#: and the line and paragraph separators a reader may split a record at.
+_UNPRINTABLE = frozenset({"Cc", "Zl", "Zp"})
+
+
 def _escape_header(value: str) -> str:
     """Escape special characters in CEF header fields.
 
@@ -103,6 +114,9 @@ def _escape_extension_value(value: str) -> str:
     """Escape special characters in CEF extension values.
 
     In extension values, backslash, equals sign, and newlines must be escaped.
+    CEF has no escape for any other control character, so one is written as the
+    text of its code point, such as `\\u001b`: a value an upstream wrote can then
+    neither end the record nor drive the terminal it is read in.
 
     Args:
         value: Raw extension value.
@@ -110,7 +124,10 @@ def _escape_extension_value(value: str) -> str:
     Returns:
         Escaped string safe for CEF extension value.
     """
-    return value.replace("\\", "\\\\").replace("=", "\\=").replace("\n", "\\n").replace("\r", "\\r")
+    visible = "".join(
+        f"\\u{ord(char):04x}" if char not in "\r\n" and category(char) in _UNPRINTABLE else char for char in value
+    )
+    return visible.replace("\\", "\\\\").replace("=", "\\=").replace("\n", "\\n").replace("\r", "\\r")
 
 
 def _format_cef_timestamp(dt: datetime) -> str:
@@ -177,7 +194,10 @@ def _pin_extensions(event_type: str, data: Mapping[str, object]) -> list[str]:
     """A tool pin's provenance (#1800): the pinned digest, the one it replaced, the approver.
 
     `fileHash`/`oldFileHash` are the dictionary's fields for a hash and the hash
-    it replaced; the approver rides a labelled flex string.
+    it replaced; the approver rides a labelled flex string. A line that records
+    what the pin approved (#2445) has the description in `msg` and the annotations
+    as JSON in `flexString1`, which only a tool-call record uses otherwise. Both
+    are cut to the dictionary's length: the event store holds them whole.
     """
     if event_type not in ("ToolPinRecorded", "ToolPinRevoked"):
         return []
@@ -190,6 +210,14 @@ def _pin_extensions(event_type: str, data: Mapping[str, object]) -> list[str]:
     if approver:
         out.append(f"flexString2={_escape_extension_value(str(approver))}")
         out.append("flexString2Label=PinApprovedBy")
+    approved = data.get("approved_definition")
+    if isinstance(approved, Mapping):
+        if approved.get("description"):
+            out.append(f"msg={_escape_extension_value(truncate_text(str(approved['description']), _MAX_TEXT))}")
+        if approved.get("annotations"):
+            text = json.dumps(approved["annotations"], ensure_ascii=False, sort_keys=True)
+            out.append(f"flexString1={_escape_extension_value(truncate_text(text, _MAX_TEXT))}")
+            out.append("flexString1Label=ApprovedAnnotations")
     return out
 
 

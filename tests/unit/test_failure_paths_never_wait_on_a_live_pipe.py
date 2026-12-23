@@ -126,4 +126,4 @@ def test_stdout_eof_with_stderr_held_open_still_fails_the_calls_in_flight(
     # What the process wrote before the deadline is kept, and the call in
     # flight is failed at once rather than left to its own timeout.
     assert client._last_stderr == "boom"
-    assert answer.get_nowait() == {"error": {"code": -1, "message": "reader_died: boom"}}
+    assert answer.get_nowait() == {"error": {"code": -1, "message": "reader_died"}}
