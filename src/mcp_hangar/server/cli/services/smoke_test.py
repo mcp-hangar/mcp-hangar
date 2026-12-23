@@ -190,8 +190,8 @@ def _test_single_mcp_server(
             success=False,
             state="dead",
             duration_ms=duration_ms,
-            error=str(e.reason) if hasattr(e, "reason") else str(e),
-            suggestion=e.suggestion if hasattr(e, "suggestion") else _get_suggestion_for_error(str(e)),
+            error=_start_failure(e),
+            suggestion=e.suggestion,
         )
 
     except CannotStartMcpServerError as e:
@@ -215,6 +215,16 @@ def _test_single_mcp_server(
             error=str(e),
             suggestion=_get_suggestion_for_error(str(e)),
         )
+
+
+def _start_failure(error: McpServerStartError) -> str:
+    """Why a start failed, with the last line the server printed.
+
+    The error itself leaves that line out, because on a gateway it goes to
+    callers (#2479). Here it goes to the operator who ran the command.
+    """
+    printed = (error.stderr or "").strip().splitlines()
+    return f"{error.reason}: {printed[-1].strip()}" if printed else error.reason
 
 
 def _get_suggestion_for_error(error: str) -> str | None:

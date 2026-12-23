@@ -1,10 +1,12 @@
 """McpServer aggregate root - the main domain entity."""
 
+import re
 import threading
 import time
+from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from ..._sdk_compat import HANDSHAKE_PROTOCOL_VERSIONS, is_modern_protocol_version
 from ...errors import OTHER_ERROR_TYPE, bounded_error_type
@@ -89,6 +91,10 @@ _DEFAULT_HEALTH_CHECK_INTERVAL_S = 60
 # `initialize` handler and answers with this code; we treat it as "this upstream
 # is stateless, skip the handshake" rather than a startup failure.
 _JSONRPC_METHOD_NOT_FOUND = -32601
+
+#: The last of a process's stderr kept beside its log, to take a start error's suggestion from.
+_STDERR_TAIL_LINES = 50
+_STDERR_TAIL_CHARS = 2000
 
 #: How long the ``server/discover`` probe waits before reading the upstream as
 #: legacy: the SDK client's ``DISCOVER_TIMEOUT_SECONDS`` (#2009).
@@ -217,6 +223,30 @@ def _rpc_error_code(error: dict[str, Any]) -> int | None:
     """
     code = error.get("code")
     return code if type(code) is int else None
+
+
+#: The errors a transport client makes up itself when a request gets no JSON-RPC
+#: answer, as text for the caller. The HTTP client's `HTTP error: <status>` is the other one.
+_TRANSPORT_FAILURES = {
+    "reader_died": "the server closed its output before it answered",
+    "client_closed": "the connection was closed before the server answered",
+    "Session terminated": "the server ended the session",
+    "SSE response did not contain valid JSON-RPC response": "the server's answer was not valid JSON-RPC",
+}
+
+
+def _transport_failure(error: dict[str, Any]) -> str | None:
+    """What the transport reports in *error*, or None when the text is the server's own.
+
+    Matched whole, so a server that sends one of these messages has only that
+    fixed text repeated.
+    """
+    message = str(error.get("message", ""))
+    if re.fullmatch(r"HTTP error: \d{3}", message):
+        return message
+    if message.startswith("Invalid JSON response: "):
+        return "the server's answer was not valid JSON"
+    return _TRANSPORT_FAILURES.get(message)
 
 
 #: JSON-RPC ``MissingRequiredClientCapabilityError`` (SEP-2575): the request
@@ -1248,7 +1278,8 @@ class McpServer(AggregateRoot):
 
         The thread iterates over ``client.process.stderr`` line-by-line until
         EOF (process exit), appending each line to ``self._log_buffer``.  It
-        is a daemon thread so it never blocks interpreter shutdown.
+        is a daemon thread so it never blocks interpreter shutdown. The client
+        stops reading the pipe itself and takes the last lines from here (#2479).
 
         This method is a no-op when the process has no stderr pipe (e.g., when
         stderr is ``DEVNULL`` or the client is an HTTP transport with no process).
@@ -1261,35 +1292,52 @@ class McpServer(AggregateRoot):
         if stderr_pipe is None:
             return
 
-        from ...redactor import get_default_redactor
-        from ..value_objects.log import LogLine
-
         mcp_server_id = self.mcp_server_id
-        # self._log_buffer is guaranteed non-None here: _create_client guards with `if self._log_buffer is not None`
-        log_buffer: IMcpServerLogBuffer = self._log_buffer  # type: ignore[assignment]
-        redactor = get_default_redactor()
+        last_lines: deque[str] = deque(maxlen=_STDERR_TAIL_LINES)
+        ended = threading.Event()
 
         def _reader() -> None:
             try:
                 for raw_line in stderr_pipe:
-                    # Redact at the source: MCP-server stderr routinely contains
-                    # tokens/keys/connection strings, and this content is served
-                    # verbatim by the /logs API. Scrub before it ever enters the
-                    # buffer so every downstream consumer is safe.
-                    content = redactor.redact(raw_line.rstrip("\n"))
-                    log_buffer.append(
-                        LogLine(
-                            mcp_server_id=mcp_server_id,
-                            stream="stderr",
-                            content=content,
-                        )
-                    )
+                    line = raw_line.rstrip("\n")
+                    last_lines.append(line[-_STDERR_TAIL_CHARS:])
+                    self._log_output(line)
             except Exception:  # noqa: BLE001 -- fault-barrier: reader thread must not crash on pipe error
                 # Say so: capture ends here, and it used to end without a trace (#1688).
                 logger.warning("stderr_reader_stopped", mcp_server_id=mcp_server_id, exc_info=True)
+            finally:
+                ended.set()
+
+        def _tail(seconds: float) -> str:
+            ended.wait(timeout=seconds)
+            return "\n".join(last_lines.copy())[-_STDERR_TAIL_CHARS:]
+
+        hand_over = getattr(client, "hand_over_stderr", None)
+        if hand_over is not None:
+            hand_over(_tail, self._log_output)
 
         t = threading.Thread(target=_reader, daemon=True, name=f"stderr-reader-{mcp_server_id}")
         t.start()
+
+    def _log_output(self, text: str, stream: Literal["stdout", "stderr"] = "stderr") -> None:
+        """Append what the server printed or answered to its log buffer, if it has one.
+
+        Redacted here, at the source: a server's output routinely contains
+        tokens, keys and connection strings, and the /logs API serves this
+        content verbatim. Scrubbed before it ever enters the buffer, every
+        downstream consumer is safe.
+        """
+        from ...redactor import get_default_redactor
+        from ..value_objects.log import LogLine
+
+        log_buffer = self._log_buffer
+        if log_buffer is None:
+            return
+        redactor = get_default_redactor()
+        for line in text.split("\n") if text else [""]:
+            log_buffer.append(
+                LogLine(mcp_server_id=self.mcp_server_id, stream=stream, content=redactor.redact(line.rstrip("\r")))
+            )
 
     def _span_labels(self) -> dict[str, Any]:
         """Who is being launched, for the launcher's ``mcp_server.launch`` span.
@@ -1377,7 +1425,12 @@ class McpServer(AggregateRoot):
                 context=self._build.get("context", "."),
                 tag=self._build.get("tag"),
             )
-            image = builder.build_if_needed(build_config)
+            try:
+                image = builder.build_if_needed(build_config)
+            except McpServerStartError as e:
+                if e.stderr:
+                    self._log_output(e.stderr.rstrip("\n"))
+                raise
             logger.info(f"Built image for {self.mcp_server_id}: {image}")
             return image
 
@@ -1503,18 +1556,12 @@ class McpServer(AggregateRoot):
             client.modern_envelope = True
             logger.info("mcp_handshake_stateless_upstream", mcp_server_id=self.mcp_server_id)
         elif init_error is not None:
-            error_msg = init_error.get("message", "unknown")
             self._log_client_error(client)
-
-            # Collect full diagnostics for user-friendly error
-            diagnostics = self._startup_diagnostics(client)
-            raise McpServerStartError(
-                mcp_server_id=self.mcp_server_id,
-                reason=f"MCP initialization failed: {error_msg}",
-                stderr=diagnostics.get("stderr"),
-                exit_code=diagnostics.get("exit_code"),
-                suggestion=diagnostics.get("suggestion")
-                or "Check mcp_server logs and ensure it implements the MCP protocol correctly.",
+            raise self._failed_step(
+                client,
+                "MCP initialization failed",
+                init_error,
+                "Check mcp_server logs and ensure it implements the MCP protocol correctly.",
             )
 
         if init_error is None:
@@ -1548,6 +1595,30 @@ class McpServer(AggregateRoot):
             # happened, so there is no session to finish.
             self._notify_initialized(client)
         self._discover_tools(client)
+
+    def _failed_step(self, client: Any, step: str, error: dict[str, Any], suggestion: str) -> McpServerStartError:
+        """The start error for a handshake *step* that was answered with *error* (#2479).
+
+        The caller gets the step, what the transport says happened or the
+        JSON-RPC code, the exit code and a suggestion. The text of the server's
+        own error goes to its log, where its stderr is.
+        """
+        diagnostics = self._startup_diagnostics(client)
+        printed = diagnostics.get("stderr")
+        cause = _transport_failure(error)
+        if cause is None:
+            answer = str(error.get("message", "unknown"))
+            self._log_output(f"{step}: {answer}", stream="stdout")
+            printed = f"{printed}\n{answer}" if printed else answer
+            code = _rpc_error_code(error)
+            cause = "the server answered with an error" + ("" if code is None else f", code {code}")
+        return McpServerStartError(
+            mcp_server_id=self.mcp_server_id,
+            reason=f"{step}: {cause}",
+            stderr=printed,
+            exit_code=diagnostics.get("exit_code"),
+            suggestion=diagnostics.get("suggestion") or suggestion,
+        )
 
     def _discover_era(self, client: Any) -> bool:
         """Probe ``server/discover``; True when the upstream serves 2026-07-28 statelessly (#2009).
@@ -1601,15 +1672,11 @@ class McpServer(AggregateRoot):
         """List the upstream's tools and open its server-to-client channel."""
         tools_resp = _list_all_tools(lambda params: client.call("tools/list", params), self.mcp_server_id)
         if "error" in tools_resp:
-            error_msg = tools_resp["error"].get("message", "unknown")
-            diagnostics = self._startup_diagnostics(client)
-            raise McpServerStartError(
-                mcp_server_id=self.mcp_server_id,
-                reason=f"Failed to list tools: {error_msg}",
-                stderr=diagnostics.get("stderr"),
-                exit_code=diagnostics.get("exit_code"),
-                suggestion=diagnostics.get("suggestion")
-                or "McpServer started but tools/list failed. Check mcp_server implementation.",
+            raise self._failed_step(
+                client,
+                "Failed to list tools",
+                tools_resp["error"],
+                "McpServer started but tools/list failed. Check mcp_server implementation.",
             )
 
         tool_list = tools_resp.get("result", {}).get("tools", [])

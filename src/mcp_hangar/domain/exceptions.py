@@ -118,9 +118,14 @@ class McpServerStartError(McpServerError):
 
     Contains detailed diagnostics to help users understand and fix the issue:
     - reason: High-level reason for failure
-    - stderr: Captured stderr output from the process (if available)
+    - stderr: What the server printed or answered with (if available)
     - exit_code: Process exit code (if available)
     - suggestion: Actionable suggestion for fixing the issue
+
+    ``reason``, the message and ``details`` go to callers and into events, so
+    none of them may hold ``stderr`` (#2479). It is an attribute for a command
+    the operator runs on the host, such as ``mcp-hangar init``; on a gateway
+    the same text is in the server's log.
     """
 
     def __init__(
@@ -134,6 +139,8 @@ class McpServerStartError(McpServerError):
     ):
         # Build user-friendly message
         message = f"Failed to start mcp_server: {reason}"
+        if exit_code is not None:
+            message = f"{message} (exit code {exit_code})"
         if suggestion:
             message = f"{message}. Suggestion: {suggestion}"
 
@@ -149,8 +156,6 @@ class McpServerStartError(McpServerError):
         self.suggestion = suggestion
 
         # Add diagnostics to details for structured logging/API responses
-        if stderr:
-            self.details["stderr"] = stderr[:2000] if len(stderr) > 2000 else stderr
         if exit_code is not None:
             self.details["exit_code"] = exit_code
         if suggestion:
@@ -162,16 +167,6 @@ class McpServerStartError(McpServerError):
 
         if self.exit_code is not None:
             lines.append(f"  Exit code: {self.exit_code}")
-
-        if self.stderr:
-            # Show first few lines of stderr
-            stderr_lines = self.stderr.strip().split("\n")[:5]
-            if stderr_lines:
-                lines.append("  Process output:")
-                for line in stderr_lines:
-                    lines.append(f"    {line}")
-                if len(self.stderr.strip().split("\n")) > 5:
-                    lines.append("    ... (truncated)")
 
         if self.suggestion:
             lines.append(f"  Suggestion: {self.suggestion}")
