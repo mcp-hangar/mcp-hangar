@@ -30,6 +30,7 @@ event cost (#922).
 from __future__ import annotations
 
 import threading
+from collections.abc import Callable, Iterable
 from typing import TYPE_CHECKING, Any
 
 from ...application.read_models.tool_projection import get_tool_projection_registry
@@ -41,7 +42,9 @@ from ...domain.events import (
     McpServerStarted,
     ToolAdmissionRequested,
 )
+from ...domain.model.mcp_server_group import GroupMemberAdded
 from ...logging_config import get_logger
+from ..services.pin_ledger import record_approved_definitions
 
 if TYPE_CHECKING:
     from ...domain.repository import IMcpServerRepository
@@ -52,17 +55,26 @@ logger = get_logger(__name__)
 class ToolProjectionPopulationHandler:
     """Populates the ToolProjectionRegistry when a mcp_server starts."""
 
-    def __init__(self, repository: IMcpServerRepository, event_bus: Any = None) -> None:
+    def __init__(
+        self,
+        repository: IMcpServerRepository,
+        event_bus: Any = None,
+        owning_groups: Callable[[str], Iterable[str]] = lambda _server: (),
+    ) -> None:
         """Initialize with the mcp_server repository.
 
         Args:
             repository: Repository used to fetch the started mcp_server and
                 read its discovered tool schemas.
             event_bus: Where a request to admit a withheld tool is published
-                (#1801). None: the tool is withheld and nothing is announced.
+                (#1801) and an approved definition is recorded (#2445). None:
+                the tool is withheld and nothing is announced or recorded.
+            owning_groups: The groups a server is a member of, whose pins cover
+                its tools too.
         """
         self._repository = repository
         self._event_bus = event_bus
+        self._owning_groups = owning_groups
         #: (server, tool, digest) already announced, so a re-listing asks once.
         self._requested: set[tuple[str, str, str]] = set()
         self._requested_lock = threading.Lock()
@@ -100,6 +112,7 @@ class ToolProjectionPopulationHandler:
             self.forget(mcp_server_id)
             return
         self._request_admission(registry, mcp_server_id)
+        self._record_approved(mcp_server_id)
         logger.debug(
             "tool_projection_populated_from_discovery",
             mcp_server_id=mcp_server_id,
@@ -176,6 +189,30 @@ class ToolProjectionPopulationHandler:
         for mcp_server_id in removed:
             if not self._repository.exists(mcp_server_id):
                 self.forget(mcp_server_id)
+
+    def handle_pins_or_groups_changed(self, event: object) -> None:
+        """Record what is approved of the servers already running (#2445).
+
+        A reload can pin a tool of a server it does not restart, and a server can
+        join a group that has pins. Neither rebuilds the server's projections.
+        """
+        if isinstance(event, ConfigurationReloaded):
+            servers = {projection.mcp_server for projection in get_tool_projection_registry().all()}
+        elif isinstance(event, GroupMemberAdded):
+            servers = {event.member_id}
+        else:
+            return
+        for mcp_server_id in sorted(servers):
+            self._record_approved(mcp_server_id)
+
+    def _record_approved(self, mcp_server_id: str) -> None:
+        """Keep the approved text of each pin the server's tools match, in the pin ledger (#2445)."""
+        try:
+            record_approved_definitions(
+                get_tool_projection_registry(), self._event_bus, mcp_server_id, self._owning_groups(mcp_server_id)
+            )
+        except Exception:  # noqa: BLE001 -- fault-barrier: without the text a later change gets the stricter class
+            logger.warning("approved_definition_not_recorded", mcp_server_id=mcp_server_id, exc_info=True)
 
     def _request_admission(self, registry: Any, mcp_server_id: str) -> None:
         """Publish ``ToolAdmissionRequested`` once for each tool the server withholds (#1801)."""
