@@ -197,9 +197,10 @@ class PinRecheckWorker:
             projection = projections.get(tool)
             if projection is None:
                 continue
-            key = (server_id, scope, tool, tenant_id, projection.digest.sha256)
+            observed = projection.digest_as(pin.form)
+            key = (server_id, scope, tool, tenant_id, observed)
             with self._reported_lock:
-                if projection.digest.sha256 == pin.sha256:
+                if observed == pin.sha256:
                     self._reported = {k for k in self._reported if k[:4] != key[:4]}
                     continue
                 if key in self._reported:
