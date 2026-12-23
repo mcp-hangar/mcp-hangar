@@ -2439,7 +2439,7 @@ class BatchExecutor:
         # runs in its own contextvars.copy_context() (see execute()), so this set
         # is confined to the current call.
         set_current_tool_pin(
-            CurrentToolPin(mcp_server=p.call.mcp_server, tool_name=p.call.tool, pinned_digest=pin.sha256)
+            CurrentToolPin(mcp_server=p.call.mcp_server, tool_name=p.call.tool, pinned_digest=pin.sha256, form=pin.form)
         )
         if p.gate_note is None or p.gate_note[0] == Gate.ALLOW:
             p.note(Gate.ALLOW, revision=pin.sha256)

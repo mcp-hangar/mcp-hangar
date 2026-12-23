@@ -68,9 +68,10 @@ from mcp_hangar.domain.events import (
     TaskCreated,
     TaskFailed,
 )
-from mcp_hangar.domain.services.digest_computation import compute_tool_digest
+from mcp_hangar.domain.services.digest_computation import compute_digest_as
 from mcp_hangar.domain.services.task_digest_guard import TaskDigestGuard
 from mcp_hangar.domain.services.task_ownership import TaskKey, TaskOwner, TaskOwnershipRegistry
+from mcp_hangar.domain.value_objects.tool_digest import PinForm
 from mcp_hangar.logging_config import get_logger
 
 logger = get_logger(__name__)
@@ -138,9 +139,9 @@ class GovernedTaskStore:
         # on_evict may fire synchronously and re-enter via fail_task (same thread).
         self._tasks_lock = threading.RLock()
         self._tasks: dict[TaskKey, TaskEntry] = {}
-        # key -> (mcp_server, tool_name, pinned_digest) for tasks relayed under a
+        # key -> (mcp_server, tool_name, pinned_digest, form) for tasks relayed under a
         # pinned digest; a key absent here was relayed without a pin (no re-verify).
-        self._task_tools: dict[TaskKey, tuple[str, str, str]] = {}
+        self._task_tools: dict[TaskKey, tuple[str, str, str, PinForm]] = {}
         self._task_tools_lock = threading.Lock()
         # Default-construct the primitives wired to fail-close an evicted entry.
         self._registry: TaskOwnershipRegistry = (
@@ -232,7 +233,7 @@ class GovernedTaskStore:
             if pin is not None:
                 self._digest_guard.pin(key, pin.pinned_digest)
                 with self._task_tools_lock:
-                    self._task_tools[key] = (pin.mcp_server, pin.tool_name, pin.pinned_digest)
+                    self._task_tools[key] = (pin.mcp_server, pin.tool_name, pin.pinned_digest, pin.form)
             self._tasks[key] = TaskEntry(
                 snapshot=task,
                 owner=owner,
@@ -608,12 +609,12 @@ class GovernedTaskStore:
             bound = self._task_tools.get(key)
         if bound is None:
             return  # Relayed without a pin: nothing to re-verify.
-        mcp_server, tool_name, expected_digest = bound
+        mcp_server, tool_name, expected_digest, form = bound
         observed: str | None = None
         try:
             projection = get_tool_projection_registry().resolve(mcp_server, tool_name)
             if projection is not None:
-                observed = compute_tool_digest(projection.schema).sha256
+                observed = compute_digest_as(form, projection.schema)
         except Exception:  # noqa: BLE001 -- any lookup/compute failure is a fail-closed verification failure
             observed = None
         if observed is None or not self._digest_guard.verify(key, observed):

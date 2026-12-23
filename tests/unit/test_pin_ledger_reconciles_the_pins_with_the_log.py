@@ -8,7 +8,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from mcp_hangar.application.read_models.tool_projection import ToolProjectionRegistry
-from mcp_hangar.application.services.pin_ledger import Reconciled, ledger_state, reconcile_pin_ledger
+from mcp_hangar.application.services.pin_ledger import HeldPin, Reconciled, ledger_state, reconcile_pin_ledger
 from mcp_hangar.domain.contracts.event_store import NullEventStore
 from mcp_hangar.domain.events import ToolPinRecorded, ToolPinRevoked
 from mcp_hangar.domain.model.tool_catalog import ToolSchema
@@ -69,7 +69,7 @@ def test_a_second_replica_reads_the_same_state_and_adds_nothing(db):
     _pin(second)
 
     assert reconcile_pin_ledger(second, second_bus) == Reconciled(0, 0)
-    assert ledger_state(_ledger(second_bus)) == {("read", None): (A, None)}
+    assert ledger_state(_ledger(second_bus)) == {("read", None): HeldPin(A, None)}
 
 
 def test_a_changed_digest_names_the_one_it_replaced(db):
@@ -115,7 +115,7 @@ def test_a_tenants_pin_and_the_all_tenants_pin_are_separate_lines(db):
 
     reconcile_pin_ledger(registry, bus)
 
-    assert ledger_state(_ledger(bus)) == {("read", None): (A, None), ("read", "t1"): (B, None)}
+    assert ledger_state(_ledger(bus)) == {("read", None): HeldPin(A, None), ("read", "t1"): HeldPin(B, None)}
 
 
 def test_the_structure_and_description_digests_are_recorded_when_the_tool_is_served(db):

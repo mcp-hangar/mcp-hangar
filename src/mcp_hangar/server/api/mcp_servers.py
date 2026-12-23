@@ -260,7 +260,7 @@ def tool_with_digest(tool: dict[str, Any], mcp_server_id: str) -> dict[str, Any]
     fields.pop("withheld", None)
     scopes = _pin_scopes(mcp_server_id)
     name = str(tool.get("name", ""))
-    if registry.drifted_for_any_tenant(name, fields["digest"], scopes):
+    if registry.drifted_for_any_tenant(tool, mcp_server_id, scopes):
         return {"name": tool.get("name", ""), **fields, "withheld": WITHHELD_DIGEST_DRIFT}
     if any(registry.withdrawal_status(scope, name, None) for scope in scopes):
         return {"name": tool.get("name", ""), **fields, "withheld": WITHHELD_WITHDRAWN}
