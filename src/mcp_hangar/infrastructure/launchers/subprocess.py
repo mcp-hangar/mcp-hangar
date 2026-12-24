@@ -1,6 +1,5 @@
 """Subprocess mcp_server launcher implementation."""
 
-import os
 import shutil
 import subprocess
 import sys
@@ -9,6 +8,7 @@ from mcp_hangar.domain.exceptions import McpServerStartError, ValidationError
 from mcp_hangar.domain.security.input_validator import InputValidator
 from mcp_hangar.domain.security.sanitizer import Sanitizer
 from mcp_hangar.domain.security.secrets import is_sensitive_key
+from mcp_hangar.grpc_fork import operator_environ
 from mcp_hangar.logging_config import get_logger
 from mcp_hangar.stdio_client import StdioClient
 
@@ -132,10 +132,10 @@ class SubprocessLauncher(McpServerLauncher):
         result_env: dict[str, str] = {}
 
         if inherit_only is not None:
-            result_env.update({key: value for key, value in os.environ.items() if key in inherit_only})
+            result_env.update({key: value for key, value in operator_environ().items() if key in inherit_only})
         # Start with inherited env if configured
         elif self._inherit_env:
-            for key, value in os.environ.items():
+            for key, value in operator_environ().items():
                 # Apply whitelist
                 if self._env_whitelist is not None:
                     if key not in self._env_whitelist:
@@ -217,9 +217,11 @@ class SubprocessLauncher(McpServerLauncher):
             if resolved:
                 resolved_command[0] = resolved
 
-        # Log launch (without sensitive data)
-        safe_command = [c[:50] + "..." if len(c) > 50 else c for c in resolved_command[:5]]
-        logger.info(f"Launching subprocess: {safe_command}")
+        # The arguments are for DEBUG only, and in no start error (#2472).
+        program, argument_count = resolved_command[0], len(resolved_command) - 1
+        error_details = {"command": [program], "argument_count": argument_count}
+        logger.info(f"Launching subprocess: {program}", argument_count=argument_count)
+        logger.debug(f"Subprocess full command: {resolved_command}")
 
         try:
             process = subprocess.Popen(
@@ -240,18 +242,18 @@ class SubprocessLauncher(McpServerLauncher):
         except FileNotFoundError as e:
             raise McpServerStartError(
                 mcp_server_id="unknown",
-                reason=f"Command not found: {resolved_command[0] if resolved_command else ''}",
-                details={"command": safe_command},
+                reason=f"Command not found: {program}",
+                details=error_details,
             ) from e
         except PermissionError as e:
             raise McpServerStartError(
                 mcp_server_id="unknown",
-                reason=f"Permission denied: {resolved_command[0] if resolved_command else ''}",
-                details={"command": safe_command},
+                reason=f"Permission denied: {program}",
+                details=error_details,
             ) from e
         except (OSError, subprocess.SubprocessError) as e:
             raise McpServerStartError(
                 mcp_server_id="unknown",
                 reason=f"subprocess_spawn_failed: {e}",
-                details={"command": safe_command},
+                details=error_details,
             ) from e

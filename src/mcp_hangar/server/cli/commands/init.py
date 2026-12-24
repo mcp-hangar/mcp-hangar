@@ -28,6 +28,7 @@ from rich.markup import escape
 from rich.panel import Panel
 from rich.table import Table
 
+from ....domain.exceptions import ConfigurationError
 from ..config_path import resolve_config_path
 from ..errors import CLIError, PermissionError
 from ..main import GlobalOptions
@@ -47,7 +48,7 @@ from ..services.client_import import ImportReport, colliding_tools, import_clien
 from ..services.client_servers import ClientServers, read_client_servers
 from ..services.init_manifest import restore
 from ..services.mcp_clients import McpClient, client_by_key, detect_clients, write_hangar_entry
-from ..services.pinning import Flagged, describe_cues, screen_first_pins
+from ..services.pinning import Flagged, describe_cues, describe_withheld, screen_first_pins
 
 
 # Existing config handling options
@@ -350,7 +351,11 @@ def _import_existing_servers(
     """Start, pin and write the clients' own servers into the Hangar config, and say what happened."""
     console.print("\n[bold]Step 6b:[/bold] Moving your servers behind Hangar...")
     console.print("  [dim]Each is started once, its tools are pinned, and only a server that answers moves[/dim]\n")
-    report = import_client_servers(config_path, found, skip=skip)
+    try:
+        report = import_client_servers(config_path, found, skip=skip)
+    except ConfigurationError as exc:
+        # Before any client file is pointed at a config Hangar refuses to load.
+        raise CLIError(message="Your servers were not moved behind Hangar", reason=exc.message) from exc
     for imported in report.imported:
         console.print(f"  [green]Moved:[/green] {imported.name} -- {imported.tools} tool(s) pinned")
     for left in report.not_imported:
@@ -362,10 +367,11 @@ def _import_existing_servers(
 
 
 def _say_flagged(flagged: Flagged) -> None:
-    """Name each tool whose description the screen flagged as it was pinned (#1803); silent when none."""
+    """Name each tool flagged as it was pinned (#1803) and withheld for it (#2339); silent when none."""
     for server, tools in sorted(flagged.items()):
         for tool, cues in tools.items():
             console.print(f"  [yellow]Flagged:[/yellow] {escape(f'{server}.{tool} -- {describe_cues(cues)}')}")
+            console.print(f"  [yellow]Withheld:[/yellow] {escape(describe_withheld(server, tool))}")
 
 
 def _say_colliding_tools(config_path: Path) -> None:
@@ -749,7 +755,7 @@ def init_command(  # noqa: C901 -- baseline CC=49; split before extending
 
     # Step 6: Smoke test the servers, and pin what they serve while they are up
     smoke_test_status = "skipped"
-    pins: dict[str, dict[str, str]] = {}
+    pins: dict[str, dict[str, dict[str, str]]] = {}
     mcp_servers_to_test = final_mcp_servers if merged_mcp_servers else selected_mcp_servers
     if mcp_servers_to_test and not skip_test:
         console.print("\n[bold]Step 6:[/bold] Testing MCP servers...")
@@ -786,13 +792,13 @@ def init_command(  # noqa: C901 -- baseline CC=49; split before extending
     pinned_tools = 0
     if pins and not merged_mcp_servers:
         try:
-            config_mgr.write_initial_config(mcp_server_defs, mcp_server_configs, deps, pins=pins)
+            # A fresh file has no pins of its own, so every tool here is pinned for the first time.
+            flagged = screen_first_pins({}, {r.mcp_server_id: r.definitions for r in test_result.results if r.success})
+            withdrawn = {server: list(tools) for server, tools in flagged.items()}
+            config_mgr.write_initial_config(mcp_server_defs, mcp_server_configs, deps, pins=pins, withdrawn=withdrawn)
             pinned_tools = sum(len(tools) for tools in pins.values())
             console.print(f"  [green]Pinned:[/green] {pinned_tools} tool(s) in {config_mgr.config_path}")
-            # A fresh file has no pins of its own, so every tool here is pinned for the first time.
-            _say_flagged(
-                screen_first_pins({}, {r.mcp_server_id: r.definitions for r in test_result.results if r.success})
-            )
+            _say_flagged(flagged)
         except OSError as e:
             raise PermissionError(str(config_mgr.config_path), "write") from e
     elif pins and merged_mcp_servers:

@@ -51,7 +51,7 @@ from ....domain.services import get_tool_access_resolver
 from ....domain.services.access_decision import decide
 from ....domain.services.digest_validator import DigestValidator
 from ....domain.services.governance_overlays import read_as_one_set
-from ....domain.value_objects import DigestEnforcement, DigestPolicy, DigestUnknownPolicy
+from ....domain.value_objects import DigestEnforcement, DigestPolicy
 from ....domain.value_objects.access import GATE_TOOL_ACCESS, Decision, Target
 from ....domain.value_objects.access import Caller as AccessCaller
 from ....domain.value_objects.identity import IdentityContext
@@ -93,6 +93,7 @@ from ....observability.tracing import (
     record_gate_decision,
     record_handled_failure,
     record_mutation,
+    record_pin_change_class,
     record_retry_attempt,
     record_route,
     settle_failed_call,
@@ -541,8 +542,8 @@ class _Governance:
     #: ``(id, pin, mode)`` for each pin the call must match: the pins of the
     #: groups of a member named directly, or of the member a group selected,
     #: first, and the pin of the id the call named last. Each carries the id
-    #: that declared it and that id's digest-enforcement mode.
-    pins: tuple[tuple[str, Any, DigestEnforcement], ...]
+    #: that declared it and what that id does with a mismatch for this tenant.
+    pins: tuple[tuple[str, Any, DigestPolicy], ...]
     #: The L7 egress policy of the server the call is ROUTED to, which the
     #: approval gate routes the call on (`BatchExecutor._l7_approval_rule`).
     #: For a call naming a group, the member `_gate_resolve_target` selected
@@ -628,7 +629,7 @@ def _decide_governance(
         # registry the pins are (#1784).
         decision=decide(target, tool, _access_caller(tenant_id), resolver=resolver, withdrawals=proj_registry),
         projection=projection,
-        pins=tuple((scope, pin, proj_registry.digest_enforcement(scope)) for scope, pin in pins),
+        pins=tuple((scope, pin, proj_registry.pin_policy(scope, pin, tenant_id)) for scope, pin in pins),
         # The L7 policy of the server the call is ROUTED to, not of the id it
         # names. A group id is not a server id, so a call naming a group read
         # no policy at all: the member's `requireApproval` rule never reached
@@ -918,7 +919,7 @@ class _CallPipeline:
         )
         return self._projection
 
-    def pins(self) -> tuple[tuple[str, Any, DigestEnforcement], ...]:
+    def pins(self) -> tuple[tuple[str, Any, DigestPolicy], ...]:
         """Every pin this call must match: ``(id that declared it, pin, that id's enforcement mode)``.
 
         The pin of the id the call named comes last. When every pin lets the
@@ -2363,28 +2364,29 @@ class BatchExecutor:
         is enforced in the mode set on the id that declared it, read with the
         pin (#1431).
         """
-        for _scope, pin, enforcement in p.pins():
-            refusal = self._enforce_digest_pin(p, projection, pin, enforcement)
+        for scope, pin, policy in p.pins():
+            refusal = self._enforce_digest_pin(p, projection, scope, pin, policy)
             if refusal is not None:
                 return refusal
+        # Bind the pins to the request context, so that if this call returns a task
+        # handle, the task's result is held to each of them (#320, ADR-033 §4). Each
+        # batch call runs in its own contextvars.copy_context() (see execute()), so
+        # this set is confined to the current call.
+        pins = tuple((scope, pin) for scope, pin, _policy in p.pins())
+        set_current_tool_pin(CurrentToolPin(mcp_server=p.call.mcp_server, tool_name=p.call.tool, pins=pins))
         return None
 
     def _enforce_digest_pin(
-        self, p: "_CallPipeline", projection: Any, pin: Any, enforcement: DigestEnforcement
+        self, p: "_CallPipeline", projection: Any, scope: str, pin: Any, policy: DigestPolicy
     ) -> CallResult | None:
         """Validate *projection* against the tenant's *pin*; a CallResult means reject.
 
-        *enforcement* is the ``digest_enforcement`` mode of the id that
-        declared the pin, read with it.
+        *policy* is what *scope*, the id that declared the pin, does with a
+        mismatch, read with it. The refusal does not say what changed: that is
+        text the upstream wrote, and it goes into the event only (ADR-033 §3).
         """
         try:
-            digest_result = DigestValidator(
-                DigestPolicy(
-                    enforcement=enforcement,
-                    unknown=DigestUnknownPolicy.BLOCK,
-                    allowlist=frozenset({pin}),
-                )
-            ).validate_tool(
+            digest_result = DigestValidator(policy).validate_tool(
                 projection.schema,
                 p.call.mcp_server,
                 p.call.call_id,
@@ -2392,6 +2394,7 @@ class BatchExecutor:
                 # The upstream that serves the call -- the member a group selected, not
                 # the group -- so a pin bound to another upstream does not hold (#1802).
                 upstream=_upstream_of(p.mcp_server_obj) if pin.upstream is not None else None,
+                approved=partial(p.proj_registry.approved, scope, pin),
             )
             blocked = digest_result.blocked
             event = digest_result.event
@@ -2403,11 +2406,13 @@ class BatchExecutor:
                 tool=p.call.tool,
                 tenant_id=p.caller_tenant_id,
             )
-            blocked = enforcement == DigestEnforcement.BLOCK
+            blocked = policy.enforcement == DigestEnforcement.BLOCK
             event = None
             # The check broke: `error`, whether or not the mode refuses the call.
             p.note(Gate.ERROR, "digest_unverifiable", pin.sha256)
         if event is not None:
+            if event.change and event.change["class"]:
+                record_pin_change_class(event.change["class"])
             p.ctx.event_bus.publish(event)
         if blocked:
             # debug: the refusal is reported by `batch_call_refused`.
@@ -2426,15 +2431,6 @@ class BatchExecutor:
                 f"Tool '{p.call.tool}' schema does not match its pinned digest",
                 "ToolDigestMismatchError",
             )
-        # Pin verified: bind the tool's approved digest to the request context so
-        # that if this call is task-augmented and returns a task handle,
-        # GovernedTaskStore.create_task pins the task to this digest and
-        # re-verifies it fail-closed on result retrieval (#320). Each batch call
-        # runs in its own contextvars.copy_context() (see execute()), so this set
-        # is confined to the current call.
-        set_current_tool_pin(
-            CurrentToolPin(mcp_server=p.call.mcp_server, tool_name=p.call.tool, pinned_digest=pin.sha256)
-        )
         if p.gate_note is None or p.gate_note[0] == Gate.ALLOW:
             p.note(Gate.ALLOW, revision=pin.sha256)
         return None
@@ -2826,7 +2822,7 @@ class BatchExecutor:
         late_projection = p.reresolve_projection()
         if late_projection is not None:
             return self._enforce_digest_pins(p, late_projection)
-        if all(enforcement != DigestEnforcement.BLOCK for _scope, _pin, enforcement in p.pins()):
+        if all(policy.enforcement != DigestEnforcement.BLOCK for _scope, _pin, policy in p.pins()):
             p.note(Gate.ALLOW, "digest_unverifiable")
             return None
         p.note(Gate.DENY, "digest_unverifiable")

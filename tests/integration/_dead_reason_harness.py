@@ -166,7 +166,7 @@ def _wait(condition: Callable[[], bool], deadline_s: float) -> bool:
 
 def _config(flags: dict[str, Path]) -> dict[str, Any]:
     def server(name: str, tools: str = "add", **options: Any) -> dict[str, Any]:
-        command = [sys.executable, str(HERE), "upstream", str(flags[name]), tools]
+        command = [sys.executable, str(HERE), "serve-upstream", str(flags[name]), tools]
         return {"mode": "subprocess", "command": command, **options}
 
     blocking = {"tools": {"expected_tools": ["add"]}, "enforcement_mode": "block"}
@@ -254,7 +254,7 @@ def main(out: Path) -> None:
 
 
 if __name__ == "__main__":
-    if sys.argv[1] == "upstream":
+    if sys.argv[1] == "serve-upstream":
         upstream(Path(sys.argv[2]), sys.argv[3].split(","))
     else:
         main(Path(sys.argv[1]))

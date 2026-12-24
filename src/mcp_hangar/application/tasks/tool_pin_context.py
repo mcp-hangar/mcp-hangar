@@ -24,6 +24,8 @@ from __future__ import annotations
 from contextvars import ContextVar, Token
 from dataclasses import dataclass
 
+from mcp_hangar.domain.value_objects.tool_digest import ToolDigest
+
 
 @dataclass(frozen=True)
 class CurrentToolPin:
@@ -32,14 +34,19 @@ class CurrentToolPin:
     Attributes:
         mcp_server: Owning mcp_server (or group) id the call targets.
         tool_name: Tool name invoked on the call path.
-        pinned_digest: 64-char hex SHA-256 the caller's tenant pinned this tool
-            to (``ToolDigest.sha256``). This is the digest a resulting task is
-            bound to and re-verified against on result retrieval.
+        pins: Each ``(scope, pin)`` the call was held to. A resulting task is bound
+            to all of them, and its result is judged against each on retrieval,
+            in the mode its scope has then (ADR-033 §4).
     """
 
     mcp_server: str
     tool_name: str
-    pinned_digest: str
+    pins: tuple[tuple[str, ToolDigest], ...]
+
+    @property
+    def pinned_digest(self) -> str:
+        """The digest of the last pin, the one of the id the call named when that has one."""
+        return self.pins[-1][1].sha256
 
 
 _current_tool_pin_var: ContextVar[CurrentToolPin | None] = ContextVar(

@@ -29,7 +29,6 @@ from ...application.queries.queries import (
     ListMcpServersQuery,
 )
 from ...application.read_models.tool_projection import (
-    WITHHELD_DIGEST_DRIFT,
     WITHHELD_INVALID_DEFINITION,
     WITHHELD_WITHDRAWN,
     get_tool_projection_registry,
@@ -238,7 +237,8 @@ def tool_with_digest(tool: dict[str, Any], mcp_server_id: str) -> dict[str, Any]
 
     A tool that drifted from a blocking pin -- for any tenant, on the server or
     a group that owns it -- is withheld from every listing a model reads, and
-    is shown here as its name, digests and ``withheld`` reason only (#1776).
+    is shown here as its name, digests, ``withheld`` reason and, for a pin that
+    can be classified, ``change_class`` only (#1776, ADR-033 §3).
     Every role that can read this route sees it, a service account included,
     so the drifted description is not. A tool under a blocking pin for any
     tenant is shown with only the fields the pin covers.
@@ -260,8 +260,8 @@ def tool_with_digest(tool: dict[str, Any], mcp_server_id: str) -> dict[str, Any]
     fields.pop("withheld", None)
     scopes = _pin_scopes(mcp_server_id)
     name = str(tool.get("name", ""))
-    if registry.drifted_for_any_tenant(name, fields["digest"], scopes):
-        return {"name": tool.get("name", ""), **fields, "withheld": WITHHELD_DIGEST_DRIFT}
+    if drifted := registry.drifted_for_any_tenant(tool, mcp_server_id, scopes):
+        return {"name": tool.get("name", ""), **fields, **drifted}
     if any(registry.withdrawal_status(scope, name, None) for scope in scopes):
         return {"name": tool.get("name", ""), **fields, "withheld": WITHHELD_WITHDRAWN}
     return {**registry.served_definition(tool, None, scopes, any_tenant=True), **fields}

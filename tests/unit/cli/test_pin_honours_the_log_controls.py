@@ -29,14 +29,16 @@ import yaml
 from typer.testing import CliRunner
 
 from mcp_hangar import gc as gc_module
+from mcp_hangar.domain.services.digest_computation import compute_tool_digest
 from mcp_hangar.logging_config import get_logger
 from mcp_hangar.server.cli.commands import pin as pin_module
 from mcp_hangar.server.cli.main import app
-from mcp_hangar.server.cli.services.pinning import Observation
+from mcp_hangar.server.cli.services.pinning import Observation, three_digest_pin
 from mcp_hangar.server.lifecycle import resolve_logging_settings
 
 PINNED = "a" * 64
-SERVED = "b" * 64
+ECHO = {"name": "echo", "description": "Echo the text back.", "inputSchema": {"type": "object"}}
+SERVED = compute_tool_digest(ECHO).sha256
 
 #: What the stub logs, at the levels the real client logs them.
 CLIENT_INFO = "stdio_client_process_exited"
@@ -74,7 +76,7 @@ def served(monkeypatch):
         client.debug(CLIENT_DEBUG, expected=True)
         client.info(CLIENT_INFO, exit_code=-15, expected=True)
         client.error(CLIENT_ERROR, error="probe")
-        return [Observation("demo", {"echo": SERVED})]
+        return [Observation("demo", {"echo": SERVED}, definitions={"echo": ECHO})]
 
     monkeypatch.setattr(pin_module, "observe_digests", observe)
 
@@ -208,16 +210,18 @@ class TestWhatQuietKeeps:
         result = runner.invoke(app, ["--quiet", "pin", "--config", str(config)])
 
         assert result.exit_code == 0, result.output
-        assert yaml.safe_load(result.stdout) == {"demo": {"echo": SERVED}}
+        assert yaml.safe_load(result.stdout) == {"demo": {"echo": three_digest_pin(ECHO)}}
 
     def test_a_write_says_nothing_but_still_writes(self, runner, tmp_path, served):
-        config = write_config(tmp_path)
+        config = write_config(tmp_path, pin=None)
 
         result = runner.invoke(app, ["--quiet", "pin", "--config", str(config), "--write"])
 
         assert result.exit_code == 0, result.output
         assert result.stdout == ""
-        assert yaml.safe_load(config.read_text())["mcp_servers"]["demo"]["tool_projection"]["pins"] == {"echo": SERVED}
+        assert yaml.safe_load(config.read_text())["mcp_servers"]["demo"]["tool_projection"]["pins"] == {
+            "echo": three_digest_pin(ECHO)
+        }
 
     def test_json_is_never_trimmed(self, runner, tmp_path, served):
         config = write_config(tmp_path, pin=SERVED)
@@ -240,7 +244,7 @@ def test_the_issue_repro_is_silent(runner, tmp_path, served, argv):
     # `mcp-hangar --quiet pin --config demo.yaml --write`, the repro from #1236.
     # The global flag, placed before the subcommand, must reach `pin` exactly as
     # `pin -q` does.
-    config = write_config(tmp_path)
+    config = write_config(tmp_path, pin=None)
 
     result = runner.invoke(app, [*argv, "--config", str(config), "--write"])
 

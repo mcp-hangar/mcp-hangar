@@ -18,12 +18,15 @@ from pydantic import Field, ValidationError
 from structlog.testing import capture_logs
 from typer.testing import CliRunner
 
+from mcp_hangar import grpc_fork
 from mcp_hangar.application.commands import ReloadConfigurationCommand
 from mcp_hangar.application.commands.reload_handler import ReloadConfigurationHandler
+from mcp_hangar.application.read_models.tool_projection import get_tool_projection_registry
 from mcp_hangar.domain.config_model import ConfigModel, HangarConfigModel, RefusingModel, build_config_model
 from mcp_hangar.domain.config_model import build as model_build
 from mcp_hangar.domain.config_model.fields import Boolean, Secret, reads_as
 from mcp_hangar.domain.exceptions import ConfigurationError
+from mcp_hangar.domain.value_objects import ToolDigest
 from mcp_hangar.facade import HangarConfig
 from mcp_hangar.server import config as server_config
 from mcp_hangar.server.cli.main import app
@@ -365,6 +368,69 @@ class TestAnInterpolatedNumber:
         assert "logging.file: Required environment variable '${NOT_SET_B}'" in said
         assert "execution.typo: unknown key" in said
         assert "valid integer" not in said, "the placeholder is not the value"
+
+
+class TestWhatTheOtherSectionsReadStillWorksBesideTheModel:
+    """The document a typed section travels with is the one the untyped readers had."""
+
+    @on_every_path
+    def test_a_variable_hangar_set_itself_is_not_the_operators(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, load: Any
+    ) -> None:
+        """`${VAR}` reads `operator_environ()`: Hangar's own gRPC default is no value the operator gave (#2488)."""
+        name = grpc_fork.GRPC_FORK_SUPPORT_ENV
+        monkeypatch.setenv(name, "0")
+        monkeypatch.setattr(grpc_fork, "_set_by_hangar", True)
+        with_default = {"execution": {"max_concurrency": f"${{{name}:-6}}"}}
+        without = {"execution": {"max_concurrency": f"${{{name}}}"}}
+
+        assert load(tmp_path, with_default).execution.max_concurrency == 6
+        with pytest.raises(ConfigurationError, match=f"'\\${{{name}}}' is not set"):
+            load(tmp_path, without)
+        result = _check(tmp_path, without)
+        assert result.exit_code == 1
+        assert f"execution.max_concurrency: Required environment variable '${{{name}}}'" in _said(result)
+
+        monkeypatch.setattr(grpc_fork, "_set_by_hangar", False)  # the operator's own 0
+        assert load(tmp_path, without).execution.max_concurrency == 0
+
+    PIN = {"structure": "a" * 64, "description": "b" * 64, "annotations": "c" * 64}
+
+    def _servers(self, **projection: Any) -> dict[str, Any]:
+        block = {"pins": {"add": self.PIN}, "tenant_overrides": {"tenant:a": {"description_changes": "refuse"}}}
+        server = {"mode": "subprocess", "command": ["python"], "tool_projection": {**block, **projection}}
+        return {"mcp_servers": {"m": server}, "execution": {"max_concurrency": 6}}
+
+    @pytest.mark.parametrize("strict", ["", "1"], ids=["default", "strict"])
+    def test_description_changes_and_three_digest_pins_are_applied(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, strict: str
+    ) -> None:
+        monkeypatch.setenv("HANGAR_CONFIG_STRICT", strict)
+        monkeypatch.setenv("CHOICE", "record")
+        document = self._servers(description_changes="${CHOICE}")
+
+        assert _check(tmp_path, document).exit_code == 0
+        for load in (
+            lambda: load_configuration(_write(tmp_path / "c.yaml", document)),
+            lambda: _reload(tmp_path, document),
+        ):
+            undo_applied_configuration()
+            load()
+            registry, pin = get_tool_projection_registry(), ToolDigest(tool_name="add", sha256="d" * 64)
+            assert registry.pin_policy("m", pin, None).description_changes == "record"
+            assert registry.pin_policy("m", pin, "tenant:a").description_changes == "refuse"
+            assert get_concurrency_manager().global_limit == 6
+
+    def test_a_wrong_description_changes_refuses_every_path(self, tmp_path: Path) -> None:
+        document = self._servers(description_changes="recrod")
+
+        assert "description_changes" in _said(_check(tmp_path, document))
+        for load in (
+            lambda: load_configuration(_write(tmp_path / "c.yaml", document)),
+            lambda: _reload(tmp_path, document),
+        ):
+            with pytest.raises(ConfigurationError, match="description_changes"):
+                load()
 
 
 def test_a_file_limit_the_environment_overrides_is_not_a_reason_to_refuse(

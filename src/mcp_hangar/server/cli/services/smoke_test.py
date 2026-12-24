@@ -48,10 +48,10 @@ class McpServerTestResult:
     duration_ms: float
     error: str | None = None
     suggestion: str | None = None
-    #: `{tool: sha256}` for a server that answered. The smoke test has the server
+    #: `{tool: three-digest pin}` for a server that answered. The smoke test has the server
     #: started and ready anyway, and this is the moment `init` can write pins
     #: without starting everything a second time.
-    digests: dict[str, str] = field(default_factory=dict)
+    digests: dict[str, dict[str, str]] = field(default_factory=dict)
     #: `{tool: definition}` beside the digests, for the description screen at first pin (#1803).
     definitions: dict[str, Any] = field(default_factory=dict)
     #: `{tool: error type}` for each tool left out of the pins because the gateway cannot serve it (#2405).
@@ -144,10 +144,10 @@ def _test_single_mcp_server(
                 # Read the tools before stopping: this is the only moment in
                 # `init` where every server is up, and a pin taken later would
                 # mean starting the fleet twice.
-                from .pinning import digest_tools, skipped_tools, tool_definitions
+                from .pinning import skipped_tools, three_digest_pin, tool_definitions
 
-                digests = digest_tools(mcp_server)
                 definitions = tool_definitions(mcp_server)
+                digests = {tool: three_digest_pin(definition) for tool, definition in definitions.items()}
                 skipped = skipped_tools(mcp_server)
 
                 # Stop mcp_server after successful test
@@ -190,8 +190,8 @@ def _test_single_mcp_server(
             success=False,
             state="dead",
             duration_ms=duration_ms,
-            error=str(e.reason) if hasattr(e, "reason") else str(e),
-            suggestion=e.suggestion if hasattr(e, "suggestion") else _get_suggestion_for_error(str(e)),
+            error=_start_failure(e),
+            suggestion=e.suggestion,
         )
 
     except CannotStartMcpServerError as e:
@@ -215,6 +215,16 @@ def _test_single_mcp_server(
             error=str(e),
             suggestion=_get_suggestion_for_error(str(e)),
         )
+
+
+def _start_failure(error: McpServerStartError) -> str:
+    """Why a start failed, with the last line the server printed.
+
+    The error itself leaves that line out, because on a gateway it goes to
+    callers (#2479). Here it goes to the operator who ran the command.
+    """
+    printed = (error.stderr or "").strip().splitlines()
+    return f"{error.reason}: {printed[-1].strip()}" if printed else error.reason
 
 
 def _get_suggestion_for_error(error: str) -> str | None:

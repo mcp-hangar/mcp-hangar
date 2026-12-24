@@ -4,12 +4,12 @@ This module provides functionality to resolve required secrets for MCP mcp_serve
 from environment variables and configuration files.
 """
 
-import os
 from collections.abc import Collection
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from ...domain.security.input_validator import is_env_var_name
+from ...grpc_fork import operator_environ
 from ...logging_config import get_logger
 from .registry_ids import secrets_dir_segments
 
@@ -136,7 +136,7 @@ class SecretsResolver:
         Returns:
             Tuple of (value, source) or (None, "") if not found.
         """
-        value = os.environ.get(secret_name)
+        value = operator_environ().get(secret_name)
         if value is not None:
             return value, "env"
 

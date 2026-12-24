@@ -18,6 +18,7 @@ from pathlib import Path
 import pytest
 import yaml
 
+from mcp_hangar.domain.value_objects.tool_digest import DigestParts
 from mcp_hangar.server.cli.services.pinning import (
     find_drift,
     merge_pins,
@@ -83,5 +84,6 @@ def test_write_then_check_agrees_and_a_rug_pull_does_not(config_path: Path, monk
     drift = find_drift(written, observe_digests(config_path))
 
     assert [(d.mcp_server_id, d.tool) for d in drift] == [("math", "add")]
-    assert drift[0].expected == pinned["add"]
-    assert drift[0].observed != pinned["add"]
+    assert drift[0].changed == ("description",)
+    assert drift[0].expected == DigestParts(**pinned["add"]).sha256
+    assert drift[0].observed != drift[0].expected

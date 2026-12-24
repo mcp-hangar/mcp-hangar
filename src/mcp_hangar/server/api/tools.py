@@ -40,7 +40,9 @@ async def list_all_tools(request: Request) -> HangarJSONResponse:
                 if "withheld" not in td:  # a withheld tool's description is not shown (#1776)
                     entry["description"] = td.get("description", "")
                     entry["input_schema"] = td.get("inputSchema") or {}
-                entry.update({key: td[key] for key in ("digest", "pinned_digest", "withheld") if key in td})
+                entry.update(
+                    {key: td[key] for key in ("digest", "pinned_digest", "withheld", "change_class") if key in td}
+                )
                 all_tools.append(entry)
         except (RuntimeError, OSError, ValueError, TimeoutError):
             logger.debug("tools_fetch_skipped", mcp_server_id=p.mcp_server_id)

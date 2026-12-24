@@ -15,7 +15,7 @@ import yaml
 from mcp_hangar.application.commands import ReloadConfigurationCommand
 from mcp_hangar.application.commands.reload_handler import ReloadConfigurationHandler
 from mcp_hangar.application.read_models.tool_projection import get_tool_projection_registry
-from mcp_hangar.application.services.pin_ledger import ledger_state
+from mcp_hangar.application.services.pin_ledger import HeldPin, ledger_state
 from mcp_hangar.domain.services.tool_access_resolver import reset_tool_access_resolver
 from mcp_hangar.infrastructure.event_bus import EventBus
 from mcp_hangar.infrastructure.persistence.sqlite_event_store import SQLiteEventStore
@@ -72,13 +72,13 @@ def test_a_reload_records_the_changes_and_only_the_changes(tmp_path: Path) -> No
 
     apply({"read": A}, boot=True)
     apply({"read": A})
-    assert _state(bus) == {("read", None): (A, None)}
+    assert _state(bus) == {("read", None): HeldPin(A, None)}
 
     apply({"read": B, "write": A})
-    assert _state(bus) == {("read", None): (B, None), ("write", None): (A, None)}
+    assert _state(bus) == {("read", None): HeldPin(B, None), ("write", None): HeldPin(A, None)}
 
     apply({"write": A})
-    assert _state(bus) == {("write", None): (A, None)}
+    assert _state(bus) == {("write", None): HeldPin(A, None)}
     assert len(bus.event_store.read_stream(stream_id_for(PIN_LEDGER, SERVER))) == 4, (
         "read A, read B, write A, read revoked: the unchanged reloads added nothing"
     )

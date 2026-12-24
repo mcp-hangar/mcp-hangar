@@ -20,7 +20,6 @@ from typing import TYPE_CHECKING, Any, ParamSpec, TypeVar, cast
 import yaml
 
 from ..application.ports.config_loader import IConfigLoader, PreparedServers
-from ..application.read_models.tool_projection import UNREADABLE_PIN_SHA256
 from ..domain.config_model import BuiltConfig, ConfigPath, HangarConfigModel, build_config_model
 from ..domain.contracts.persistence import StoredGroups, peer_key_name_conflicts
 from ..domain.exceptions import ConfigurationError, ConfigurationUnavailableError
@@ -33,7 +32,14 @@ from ..domain.value_objects.capabilities import McpServerCapabilities
 from ..domain.value_objects.config import MaxConsecutiveFailures
 from ..domain.value_objects.mcp_server import RESERVED_MCP_SERVER_IDS, reserved_mcp_server_id_message
 from ..domain.value_objects.peer_identity import PeerIdentity, max_connection_age
-from ..domain.value_objects.tool_digest import DigestEnforcement, ToolDigest
+from ..domain.value_objects.tool_digest import (
+    UNREADABLE_PIN_SHA256,
+    DescriptionChanges,
+    DigestEnforcement,
+    DigestParts,
+    ToolDigest,
+)
+from ..grpc_fork import operator_environ
 from ..logging_config import get_logger
 from ..metrics import remove_group_series
 from ..response_limit import parse_max_response_bytes, resolve_max_response_bytes, set_default_max_response_bytes
@@ -124,7 +130,7 @@ class _StagedConfig:
                 does. See `ToolAccessResolver.adopt_config_policies` for what
                 happens to a policy a runtime caller set.
         """
-        from ..application.read_models.tool_projection import get_tool_projection_registry
+        from ..application.read_models.tool_projection import get_tool_projection_registry, projection_changed
         from ..domain.policies.header_exposure import adopt_header_exposure_policies
         from ..domain.services import get_tool_access_resolver
         from ..infrastructure.persistence.recovery_service import carry_stored_l7_policy
@@ -217,6 +223,7 @@ class _StagedConfig:
                     del GROUPS[group_id]
                 _DECLARED_GROUPS.clear()
             _DECLARED_GROUPS.update(declared_groups)
+        projection_changed()
 
         for group_id in departed:
             # A reload removes a group without `GroupDeleted`, the event the
@@ -778,7 +785,7 @@ def _interpolate_env_vars(
             def replace_env_var(match: re.Match[str]) -> str:
                 var_name = match.group(1)
                 default = match.group(2)
-                env_value = os.environ.get(var_name)
+                env_value = operator_environ().get(var_name)
                 if env_value is not None:
                     return env_value
                 if default is not None:
@@ -1283,6 +1290,26 @@ def _pin_spelling(sha256: Any) -> str | None:
     return spelled.removeprefix("sha256:")
 
 
+#: The members of a three-digest pin, each required and no other allowed (ADR-033 §7).
+_PIN_MEMBERS = frozenset({"structure", "description", "annotations"})
+
+
+def _read_pin(tool_name: str, raw: Any, upstream: str | None) -> ToolDigest:
+    """The pin *raw* declares: a single SHA-256, or a mapping of three.
+
+    Raises:
+        ValueError: *raw* is neither.
+    """
+    if isinstance(raw, dict):
+        if raw.keys() != _PIN_MEMBERS:
+            raise ValueError(f"a pin mapping must have exactly the members {', '.join(sorted(_PIN_MEMBERS))}")
+        parts = DigestParts(**{member: _pin_spelling(value) or "" for member, value in raw.items()})
+        return ToolDigest(tool_name=tool_name, sha256=parts.sha256, upstream=upstream, parts=parts)
+    if not isinstance(raw, str):
+        raise ValueError("pin value must be a string sha256 or a mapping of three")
+    return ToolDigest(tool_name=tool_name, sha256=_pin_spelling(raw) or "", upstream=upstream)
+
+
 def _register_config_pins(
     tp_registry: Any,
     mcp_server_id: str,
@@ -1291,7 +1318,7 @@ def _register_config_pins(
     tenant_id: str | None,
     upstream: str | None = None,
 ) -> None:
-    """Register a `{tool_name: sha256}` pin block on the projection registry.
+    """Register a `{tool_name: pin}` block on the projection registry, each pin as `_read_pin` reads it.
 
     Shared by the all-tenants block (`tool_projection.pins`) and the per-tenant
     one (`tool_projection.tenant_overrides.<tenant>.pins`) so the two cannot
@@ -1323,18 +1350,18 @@ def _register_config_pins(
             f"Invalid tool_projection.{where} for '{mcp_server_id}': expected a mapping of tool name to "
             f"sha256 digest, got {type(pins).__name__}"
         )
-    for tool_name, sha256 in pins.items():
+    for tool_name, raw in pins.items():
         if not (isinstance(tool_name, str) and tool_name):
             continue
         try:
-            digest = ToolDigest(tool_name=tool_name, sha256=_pin_spelling(sha256) or "", upstream=upstream)
+            digest = _read_pin(tool_name, raw, upstream)
         except ValueError as e:
             logger.error(
                 "invalid_config_digest_pin",
                 mcp_server_id=mcp_server_id,
                 tool=tool_name,
                 tenant_id=tenant_id,
-                error=str(e) if isinstance(sha256, str) else "pin value must be a string sha256",
+                error=str(e),
                 effect="the tool is withheld under block until the pin is fixed",
             )
             digest = ToolDigest(tool_name=tool_name, sha256=_UNSATISFIABLE_PIN, upstream=upstream)
@@ -1443,6 +1470,29 @@ def _register_access_policies(
         logger.debug("access_policy_set", where=where, kind=kind)
 
 
+def withdrawal_names(where: str, kind: str, names: Any) -> list[str]:
+    """The names one ``withdrawn*`` list holds, refused when it is not a list of names (#2434).
+
+    An empty key (YAML null) withdraws nothing, as an empty ``pins:`` pins
+    nothing. *where* is the key's path in the file, for the message.
+
+    Raises:
+        ConfigurationError: *names* is not a list, or an element is not a name.
+    """
+    if names is None:
+        return []
+    if not isinstance(names, list):
+        raise ConfigurationError(
+            f"Invalid {where}: expected a list of {kind} names, got {type(names).__name__} {names!r}"
+        )
+    for index, name in enumerate(names):
+        if not (isinstance(name, str) and name):
+            raise ConfigurationError(
+                f"Invalid {where}[{index}]: expected a {kind} name, got {type(name).__name__} {name!r}"
+            )
+    return list(names)
+
+
 def _register_config_withdrawals(
     tp_registry: Any,
     mcp_server_id: str,
@@ -1458,25 +1508,11 @@ def _register_config_withdrawals(
 
     Raises:
         ConfigurationError: A list is not a list of names (#2434). It used to be
-            skipped without a log line, and what it named was still served. An
-            empty key (YAML null) withdraws nothing, as an empty ``pins:`` pins
-            nothing.
+            skipped without a log line, and what it named was still served.
     """
     scope = "tool_projection" if tenant_id is None else f"tool_projection.tenant_overrides.{tenant_id}"
     for key, kind in _WITHDRAWAL_KEYS.items():
-        names = block.get(key)
-        if names is None:
-            continue
-        where = f"mcp_servers.{mcp_server_id}.{scope}.{key}"
-        if not isinstance(names, list):
-            raise ConfigurationError(
-                f"Invalid {where}: expected a list of {kind} names, got {type(names).__name__} {names!r}"
-            )
-        for index, name in enumerate(names):
-            if not (isinstance(name, str) and name):
-                raise ConfigurationError(
-                    f"Invalid {where}[{index}]: expected a {kind} name, got {type(name).__name__} {name!r}"
-                )
+        for name in withdrawal_names(f"mcp_servers.{mcp_server_id}.{scope}.{key}", kind, block.get(key)):
             tp_registry.set_config_withdrawal(mcp_server_id, name, tenant_id=tenant_id, kind=kind)
             logger.debug(
                 "config_withdrawal_registered",
@@ -1542,6 +1578,29 @@ def flat_tool_names(scope_id: str, flat: Any) -> frozenset[str]:
     return frozenset(flat)
 
 
+def _register_description_changes(tp_registry: Any, scope_id: str, block: dict[str, Any], tenants: Any) -> None:
+    """Register whether *scope_id* serves a plain description change under ``block`` (ADR-033 §4).
+
+    A tenant only tightens: its own ``record`` under a scope that refuses changes nothing.
+
+    Raises:
+        ConfigurationError: A value is neither ``refuse`` nor ``record``.
+    """
+    blocks = {None: block, **{tenant: spec for tenant, spec in tenants.items() if isinstance(spec, dict)}}
+    for tenant, spec in blocks.items():
+        value = spec.get("description_changes")
+        if value is not None and value not in list(DescriptionChanges):
+            where = "" if tenant is None else f"tenant_overrides.{tenant}."
+            raise ConfigurationError(
+                f"Invalid tool_projection.{where}description_changes for '{scope_id}': "
+                f"expected 'refuse' or 'record', got {value!r}"
+            )
+    if block.get("description_changes") == DescriptionChanges.RECORD:
+        tp_registry.record_description_changes(
+            scope_id, [t for t, spec in blocks.items() if spec.get("description_changes") == DescriptionChanges.REFUSE]
+        )
+
+
 def _register_tool_projection_block(scope_id: str, tool_projection_config: Any) -> None:
     """Apply one ``tool_projection:`` block, whatever scope declared it (#1038).
 
@@ -1585,7 +1644,7 @@ def _register_tool_projection_block(scope_id: str, tool_projection_config: Any) 
                 f"{', '.join(repr(mode.value) for mode in DigestEnforcement)}, got {enforcement_raw!r}"
             ) from None
 
-    # All-tenants digest pins: {tool_name: sha256}. The counterpart of
+    # All-tenants digest pins: {tool_name: sha256, or a mapping of three}. The counterpart of
     # `withdrawn:`, and the only pin that holds a caller carrying no tenant
     # identity -- which is every caller when auth is off (#902).
     # The upstream the pins were taken from (#1802): the pins hold only for a server
@@ -1624,6 +1683,7 @@ def _register_tool_projection_block(scope_id: str, tool_projection_config: Any) 
             f"Invalid tool_projection.tenant_overrides for '{scope_id}': expected a mapping of tenant to "
             f"overrides, got {type(tenant_overrides_config).__name__}"
         )
+    _register_description_changes(tp_registry, scope_id, tool_projection_config, tenant_overrides_config)
     if tenant_overrides_config:
         for tenant_id_key, tenant_spec in tenant_overrides_config.items():
             if tenant_spec is None:
@@ -1743,7 +1803,12 @@ def _subprocess_command(mcp_server_id: str, spec_dict: dict[str, Any]) -> Any:
     if args is None or McpServerMode.normalize(spec_dict.get("mode", "subprocess")) != McpServerMode.SUBPROCESS:
         return command
     if not isinstance(args, list) or not all(isinstance(a, str) for a in args):
-        raise ConfigurationError(f"mcp_server '{mcp_server_id}': args must be a list of strings, got {args!r}")
+        # The type, not the value (#2481): this message goes to whoever asked for
+        # the reload, into the log and into an event.
+        found = type(args).__name__
+        if isinstance(args, list):
+            found = f"a list with {next(type(a).__name__ for a in args if not isinstance(a, str))} in it"
+        raise ConfigurationError(f"mcp_server '{mcp_server_id}': args must be a list of strings, got {found}")
     if not isinstance(command, list):
         # No command, or one the server refuses by its own check: leave it to that check.
         return command

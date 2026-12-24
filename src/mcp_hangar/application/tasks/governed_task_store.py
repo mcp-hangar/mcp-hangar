@@ -58,7 +58,7 @@ from mcp_hangar._sdk_compat import (
     make_mcp_error,
 )
 from mcp_hangar.application.read_models.tool_projection import get_tool_projection_registry
-from mcp_hangar.application.tasks.tool_pin_context import get_current_tool_pin
+from mcp_hangar.application.tasks.tool_pin_context import CurrentToolPin, get_current_tool_pin
 from mcp_hangar.context import get_identity_context
 from mcp_hangar.domain.events import (
     DigestMismatchInTask,
@@ -68,9 +68,10 @@ from mcp_hangar.domain.events import (
     TaskCreated,
     TaskFailed,
 )
-from mcp_hangar.domain.services.digest_computation import compute_tool_digest
+from mcp_hangar.domain.services.digest_validator import PinVerdict
 from mcp_hangar.domain.services.task_digest_guard import TaskDigestGuard
 from mcp_hangar.domain.services.task_ownership import TaskKey, TaskOwner, TaskOwnershipRegistry
+from mcp_hangar.domain.value_objects.tool_digest import ToolDigest
 from mcp_hangar.logging_config import get_logger
 
 logger = get_logger(__name__)
@@ -138,9 +139,8 @@ class GovernedTaskStore:
         # on_evict may fire synchronously and re-enter via fail_task (same thread).
         self._tasks_lock = threading.RLock()
         self._tasks: dict[TaskKey, TaskEntry] = {}
-        # key -> (mcp_server, tool_name, pinned_digest) for tasks relayed under a
-        # pinned digest; a key absent here was relayed without a pin (no re-verify).
-        self._task_tools: dict[TaskKey, tuple[str, str, str]] = {}
+        # The pins each task was relayed under; a key absent here had none (no re-verify).
+        self._task_tools: dict[TaskKey, CurrentToolPin] = {}
         self._task_tools_lock = threading.Lock()
         # Default-construct the primitives wired to fail-close an evicted entry.
         self._registry: TaskOwnershipRegistry = (
@@ -232,7 +232,7 @@ class GovernedTaskStore:
             if pin is not None:
                 self._digest_guard.pin(key, pin.pinned_digest)
                 with self._task_tools_lock:
-                    self._task_tools[key] = (pin.mcp_server, pin.tool_name, pin.pinned_digest)
+                    self._task_tools[key] = pin
             self._tasks[key] = TaskEntry(
                 snapshot=task,
                 owner=owner,
@@ -596,52 +596,62 @@ class GovernedTaskStore:
     # -- supply-chain digest re-verification ---------------------------------
 
     def _verify_pinned_digest(self, key: TaskKey) -> None:
-        """Fail closed unless the tool's CURRENT digest matches the task's pin.
+        """Fail closed unless every pin the task was relayed under still serves the tool.
 
-        No-op for a task relayed without a pinned digest. On drift -- or when the
-        tool's current schema cannot be verified (observed ``None``) -- the task is
-        failed (:meth:`fail_task`), a :class:`DigestMismatchInTask` provenance event
-        is emitted, and an ``McpError`` (``INVALID_PARAMS``) is raised. This kills
-        the ADR-008 zombie: a task never completes against a drifted tool contract.
+        No-op for a task relayed without a pin. The tool's CURRENT definition is
+        judged against each pin as a call is, in the mode its scope has now: each
+        difference is published as :class:`DigestMismatchInTask`, and the first one
+        refused fails the task (:meth:`fail_task`) and raises an ``McpError``
+        (``INVALID_PARAMS``) that does not say what changed. A definition that
+        cannot be verified, or a binding that expired, is refused in every mode.
+        This kills the ADR-008 zombie: a task never completes against a tool
+        contract its scope refuses.
         """
         with self._task_tools_lock:
             bound = self._task_tools.get(key)
         if bound is None:
             return  # Relayed without a pin: nothing to re-verify.
-        mcp_server, tool_name, expected_digest = bound
-        observed: str | None = None
+        with self._tasks_lock:
+            entry = self._tasks.get(key)
+        tenant_id = entry.owner.tenant_id if entry is not None else None
+        verdicts: list[tuple[ToolDigest, str, PinVerdict]] = []
+        verifiable = False
         try:
-            projection = get_tool_projection_registry().resolve(mcp_server, tool_name)
-            if projection is not None:
-                observed = compute_tool_digest(projection.schema).sha256
+            registry = get_tool_projection_registry()
+            # A group projects nothing under its own id: the task lives on the member it selected.
+            served = registry.resolve(bound.mcp_server, bound.tool_name) or registry.resolve(key[0], bound.tool_name)
+            if served is not None and served.schema and self._digest_guard.verify(key, bound.pinned_digest):
+                for scope, pin in bound.pins:
+                    if (verdict := registry.judge(served, scope, pin, tenant_id)) is not None:
+                        verdicts.append((pin, served.digest_as(pin.form), verdict))
+                verifiable = True
         except Exception:  # noqa: BLE001 -- any lookup/compute failure is a fail-closed verification failure
-            observed = None
-        if observed is None or not self._digest_guard.verify(key, observed):
-            logger.warning(
-                "governed_task_digest_drift",
-                target_server_id=key[0],
-                task_id=key[1],
-                mcp_server=mcp_server,
-                tool=tool_name,
-                verifiable=observed is not None,
-            )
-            self._route_digest_drift(key, mcp_server, tool_name, expected_digest, observed)
-            raise make_mcp_error(INVALID_PARAMS, "tool digest drifted since task creation")
+            logger.warning("governed_task_pin_not_verifiable", exc_info=True)
+        if not verifiable:
+            self._route_digest_drift(key, bound, bound.pinned_digest, None, None)
+        for pin, observed, verdict in verdicts:
+            self._route_digest_drift(key, bound, pin.sha256, observed, verdict)
 
     def _route_digest_drift(
-        self,
-        key: TaskKey,
-        mcp_server: str,
-        tool_name: str,
-        expected_digest: str,
-        observed: str | None,
+        self, key: TaskKey, bound: CurrentToolPin, expected: str, observed: str | None, verdict: PinVerdict | None
     ) -> None:
-        """Fail the task closed and emit the task-keyed digest-mismatch provenance event."""
+        """Emit the task-keyed digest-mismatch provenance event, and fail the task closed when it is refused."""
+        refused = verdict is None or verdict.refused
+        logger.warning(
+            "governed_task_digest_drift",
+            target_server_id=key[0],
+            task_id=key[1],
+            mcp_server=bound.mcp_server,
+            tool=bound.tool_name,
+            verifiable=verdict is not None,
+            refused=refused,
+        )
         with self._tasks_lock:
             entry = self._tasks.get(key)
             owner = entry.owner if entry is not None else TaskOwner(None, None)
             correlation_id = entry.correlation_id if entry is not None else ""
-        self.fail_task(key, "digest_drift")
+        if refused:
+            self.fail_task(key, "digest_drift")
         if self._event_publisher is not None:
             self._publish(
                 DigestMismatchInTask(
@@ -649,12 +659,16 @@ class GovernedTaskStore:
                     target_server_id=key[0],
                     tenant_id=owner.tenant_id,
                     correlation_id=correlation_id,
-                    mcp_server_id=mcp_server,
-                    tool_name=tool_name,
-                    expected_digest=expected_digest,
+                    mcp_server_id=bound.mcp_server,
+                    tool_name=bound.tool_name,
+                    expected_digest=expected,
                     observed_digest=observed,
+                    refused=refused,
+                    change=verdict.detail if verdict is not None else None,
                 )
             )
+        if refused:
+            raise make_mcp_error(INVALID_PARAMS, "tool digest drifted since task creation")
 
     # -- helpers -------------------------------------------------------------
 

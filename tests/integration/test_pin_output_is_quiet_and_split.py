@@ -81,4 +81,4 @@ def test_each_control_leaves_only_the_drift_report(tmp_path: Path, argv, env, le
     # Exit 1 is the contract a pre-commit hook reads, and no control changes it.
     assert result.returncode == 1, result.stderr
     assert result.stderr == ""
-    assert result.stdout.startswith("drift math.add\n"), result.stdout
+    assert result.stdout.startswith("drift math.add -- description changed\n"), result.stdout

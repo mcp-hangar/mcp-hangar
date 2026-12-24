@@ -6,7 +6,7 @@ run it in CI, give it the gateway's variables, or placeholders of the right
 kind, or write a default as `${VAR:-default}`.
 
 `execution`, `resource_links` and `http` are now checked down to their leaves.
-A configuration that starts on 2.41.0 still starts, with the same limits. These
+A configuration that started before still starts, with the same limits. These
 values were read despite their type, and now log `invalid_config_value` with
 their path:
 

@@ -9,11 +9,12 @@ Provides secure handling of sensitive data:
 """
 
 import builtins
-import os
 import re
 from dataclasses import dataclass, field
 from re import Pattern
 from typing import Any
+
+from ...grpc_fork import operator_environ
 
 # Patterns that indicate a key might contain sensitive data
 SENSITIVE_KEY_PATTERNS: list[Pattern] = [
@@ -258,7 +259,7 @@ class SecureEnvironment:
             env: Dictionary of environment variables (defaults to os.environ)
             mask_config: Configuration for masking (uses defaults if not provided)
         """
-        self._env = dict(env) if env is not None else dict(os.environ)
+        self._env = dict(env) if env is not None else operator_environ()
         self._mask = mask_config or SecretsMask()
         self._accessed_keys: set[str] = set()
 
@@ -368,7 +369,7 @@ class SecureEnvironment:
             Dictionary suitable for subprocess env parameter
         """
         if include_parent:
-            result = dict(os.environ)
+            result = operator_environ()
             result.update(self._env)
         else:
             result = dict(self._env)
@@ -487,7 +488,7 @@ def create_secure_env_for_mcp_server(
     # Start with parent environment if requested
     if inherit_parent:
         # Filter sensitive keys from parent env if requested
-        for key, value in os.environ.items():
+        for key, value in operator_environ().items():
             if sensitive_key_filter and is_sensitive_key(key):
                 continue
             env_dict[key] = value

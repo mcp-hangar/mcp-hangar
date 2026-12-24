@@ -22,6 +22,7 @@ from typing import cast
 from mcp_hangar.domain.exceptions import McpServerStartError, ValidationError
 from mcp_hangar.domain.security.input_validator import InputValidator
 from mcp_hangar.domain.security.sanitizer import Sanitizer
+from mcp_hangar.grpc_fork import operator_environ
 from mcp_hangar.logging_config import get_logger
 from mcp_hangar.stdio_client import StdioClient
 
@@ -59,6 +60,16 @@ class ContainerConfig:
     drop_capabilities: bool = False  # Disabled: causes issues with native modules (e.g., better-sqlite3)
     user: str | None = None  # Run as specific user
     mcp_server_id: str | None = None  # McpServer identity for container discovery
+
+
+def _loggable(cmd: list[str]) -> str:
+    """*cmd* as the log may show it: each ``-e NAME=value`` as ``-e NAME`` (#2467).
+
+    The log redaction knows a secret by its key or its format, and sees neither
+    in one string with a plain value in it.
+    """
+    options = [""] + cmd[:-1]
+    return " ".join(arg.partition("=")[0] if option == "-e" else arg for option, arg in zip(options, cmd, strict=True))
 
 
 class ContainerLauncher(McpServerLauncher):
@@ -490,8 +501,10 @@ class ContainerLauncher(McpServerLauncher):
         cmd = self._build_command(config)
 
         # Log launch
-        logger.info(f"Launching container [{self._runtime}]: {image}")
-        logger.info(f"Container full command: {' '.join(cmd)}")
+        # The server's own arguments are for DEBUG only (#2472).
+        argument_count = len((command or [])[1:]) + len(args or [])
+        logger.info(f"Launching container [{self._runtime}]: {image}", argument_count=argument_count)
+        logger.debug(f"Container full command: {_loggable(cmd)}")
 
         try:
             inherit_stderr = os.getenv("MCP_CONTAINER_INHERIT_STDERR", "").strip().lower() in {
@@ -511,6 +524,7 @@ class ContainerLauncher(McpServerLauncher):
                 # MCP stdio is UTF-8; a locale codec ended capture on the first byte it rejected (#1688).
                 encoding="utf-8",
                 errors="replace",
+                env=operator_environ(),  # podman can pass its own environment on (env_host)
                 bufsize=1,
                 shell=False,
             )
