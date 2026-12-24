@@ -10,7 +10,7 @@ import copy
 import functools
 import os
 import re
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Collection, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Any, ParamSpec, TypeVar, cast
 import yaml
 
 from ..application.ports.config_loader import IConfigLoader, PreparedServers
+from ..domain.config_model import BuiltConfig, ConfigPath, HangarConfigModel, build_config_model
 from ..domain.contracts.persistence import StoredGroups, peer_key_name_conflicts
 from ..domain.exceptions import ConfigurationError, ConfigurationUnavailableError
 from ..domain.model import LoadBalancerStrategy, McpServer, McpServerGroup, McpServerMode
@@ -46,7 +47,7 @@ from .bootstrap.group_circuit_metric import observe_group_circuit
 from .config_schema import ConfigSchemaError, strict_mode, validate_config
 from .state import GROUPS, get_group_rebalance_saga, get_runtime
 from .tools.batch.concurrency import DEFAULT_GLOBAL_CONCURRENCY, DEFAULT_PROVIDER_CONCURRENCY, get_concurrency_manager
-from .tools.batch.tenant_admission import TenantLimits, configure_tenant_limits, parse_tenant_limits
+from .tools.batch.tenant_admission import TenantLimits, configure_tenant_limits
 
 if TYPE_CHECKING:
     from ..application.read_models.tool_projection import ToolProjectionRegistry
@@ -753,7 +754,12 @@ def _within_staging(load: Callable[_P, _R]) -> Callable[_P, _R]:
 _ENV_VAR_PATTERN = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}")
 
 
-def _interpolate_env_vars(config: dict[str, Any]) -> dict[str, Any]:
+def _interpolate_env_vars(
+    config: dict[str, Any],
+    *,
+    interpolated: set[ConfigPath] | None = None,
+    unresolved: dict[ConfigPath, str] | None = None,
+) -> dict[str, Any]:
     """
     Recursively interpolate environment variables in configuration values.
 
@@ -763,13 +769,18 @@ def _interpolate_env_vars(config: dict[str, Any]) -> dict[str, Any]:
 
     Args:
         config: Configuration dictionary with potential env var references.
+        interpolated: Given, takes the path of every value a variable was put in.
+        unresolved: Given, takes the path and message of every value whose variable is
+            not set, which is left as written instead of raising.
 
     Returns:
         New dictionary with environment variables interpolated.
     """
 
-    def interpolate_value(value: Any) -> Any:
+    def interpolate_value(value: Any, at: ConfigPath) -> Any:
         if isinstance(value, str):
+            if interpolated is not None and _ENV_VAR_PATTERN.search(value):
+                interpolated.add(at)
 
             def replace_env_var(match: re.Match[str]) -> str:
                 var_name = match.group(1)
@@ -779,21 +790,54 @@ def _interpolate_env_vars(config: dict[str, Any]) -> dict[str, Any]:
                     return env_value
                 if default is not None:
                     return default
-                raise ConfigurationError(
+                message = (
                     f"Required environment variable '${{{var_name}}}' is not set and has no default. "
                     f"Use '${{{var_name}:-default}}' to provide a default value, "
-                    f"or '${{{var_name}:-}}' to explicitly allow an empty value.",
-                    details={"var_name": var_name},
+                    f"or '${{{var_name}:-}}' to explicitly allow an empty value."
                 )
+                if unresolved is None:
+                    raise ConfigurationError(message, details={"var_name": var_name})
+                unresolved[at] = message
+                return match.group(0)
 
             return _ENV_VAR_PATTERN.sub(replace_env_var, value)
         elif isinstance(value, dict):
-            return {k: interpolate_value(v) for k, v in value.items()}
+            return {k: interpolate_value(v, (*at, k)) for k, v in value.items()}
         elif isinstance(value, list):
-            return [interpolate_value(item) for item in value]
+            return [interpolate_value(item, (*at, index)) for index, item in enumerate(value)]
         return value
 
-    return cast(dict[str, Any], interpolate_value(config))
+    return cast(dict[str, Any], interpolate_value(config, ()))
+
+
+class ConfigRefusedError(ConfigurationError, ConfigSchemaError):
+    """The document is refused, for the problems it names by path (ADR-032 §4)."""
+
+
+class LoadedConfig(dict[str, Any]):
+    """A checked, interpolated document, and the model built from it once.
+
+    The mapping is for the sections nobody has typed yet, and for what serves the
+    document. A typed section is read from `model` only.
+    """
+
+    def __init__(self, document: dict[str, Any], model: HangarConfigModel) -> None:
+        super().__init__(document)
+        self.model = model
+
+
+def typed_config(full_config: dict[str, Any]) -> HangarConfigModel:
+    """The model *full_config* was loaded with, or one built here for a plain dict."""
+    if isinstance(full_config, LoadedConfig):
+        return full_config.model
+    return _model_or_refuse(build_config_model(full_config), "the configuration")
+
+
+def _model_or_refuse(built: BuiltConfig, source: str) -> HangarConfigModel:
+    if built.model is None:
+        refused = [str(problem) for problem in built.problems if problem.refuses or strict_mode()]
+        raise ConfigRefusedError(f"Invalid configuration in {source}:\n  " + "\n  ".join(refused))
+    return built.model
 
 
 def _read_config_file(config_path: str) -> Any:
@@ -843,12 +887,13 @@ def prepare_config(config: Any, *, source: str) -> dict[str, Any]:
         source: What to name in errors and warnings: a path, or `config_dict`.
 
     Returns:
-        A new, interpolated configuration dictionary.
+        A new, interpolated configuration dictionary, with its model (`LoadedConfig`).
 
     Raises:
         ValueError: If it is empty, not a mapping, or has no `mcp_servers`
             section and no discovery to fill one.
-        ConfigSchemaError: If it carries an unknown key under strict mode.
+        ConfigRefusedError: If a typed section holds what 2.x refuses or, under
+            strict mode, if there is an unknown key or a value 2.x only warns about.
         ConfigurationError: If a `${VAR}` has no value and no default.
     """
     # Once, over everything, rather than in the one place that happened to need
@@ -870,7 +915,8 @@ def prepare_config(config: Any, *, source: str) -> dict[str, Any]:
     if not isinstance(config, dict):
         raise ValueError(f"Invalid configuration: {source} must be a mapping, not {type(config).__name__}")
 
-    config = _interpolate_env_vars(config)
+    interpolated: set[ConfigPath] = set()
+    config = _interpolate_env_vars(config, interpolated=interpolated)
 
     if "mcp_servers" not in config:
         # A discovery-only deployment (e.g. container providers found via
@@ -887,13 +933,11 @@ def prepare_config(config: Any, *, source: str) -> dict[str, Any]:
             raise ValueError(f"Invalid configuration: missing 'mcp_servers' section in {source}")
         config["mcp_servers"] = {}
 
-    _reject_or_warn_on_unknown_keys(config, source)
-
-    return cast(dict[str, Any], config)
+    return LoadedConfig(config, _checked_model(config, source, interpolated))
 
 
-def _reject_or_warn_on_unknown_keys(config: dict[str, Any], source: str) -> None:
-    """Say something about a key nothing reads, instead of ignoring it.
+def _checked_model(config: dict[str, Any], source: str, interpolated: Collection[ConfigPath]) -> HangarConfigModel:
+    """Build the model, and say something about a key nothing reads instead of ignoring it.
 
     Warns today and refuses under `HANGAR_CONFIG_STRICT`; the default becomes
     refusal in 3.0.0. Rejecting is correct -- `auth: {enabledd: true}` is a
@@ -901,15 +945,17 @@ def _reject_or_warn_on_unknown_keys(config: dict[str, Any], source: str) -> None
     change for anyone carrying a stale key, so it gets a release of notice
     rather than arriving in a patch. See `config_schema.py`.
     """
-    problems = validate_config(config)
-    if not problems:
-        return
+    built = build_config_model(config, interpolated=interpolated)
+    model = _model_or_refuse(built, source)
+    problems = [("unknown_config_key", problem) for problem in validate_config(config)]
+    problems += [("unknown_config_key" if p.unknown_key else "invalid_config_value", str(p)) for p in built.problems]
 
-    if strict_mode():
-        raise ConfigSchemaError(f"Invalid configuration in {source}:\n  " + "\n  ".join(problems))
+    if problems and strict_mode():
+        raise ConfigRefusedError(f"Invalid configuration in {source}:\n  " + "\n  ".join(text for _, text in problems))
 
-    for problem in problems:
-        logger.warning("unknown_config_key", config_path=source, detail=problem)
+    for event, problem in problems:
+        logger.warning(event, config_path=source, detail=problem)
+    return model
 
 
 def _stored_peer_key_names() -> dict[str, str]:
@@ -2263,34 +2309,14 @@ def _init_resource_links_from_config(full_config: dict[str, Any]) -> None:
 
     An invalid value is a hard error for the reason ``tool_access.mode`` and
     ``headers.param_validation.required`` are: a limit that quietly falls back
-    to the default reads as applied. ``True`` is an ``int`` to ``isinstance``
-    and is refused explicitly -- ``max_per_tenant: yes`` is not a cap of 1.
-
-    Raises:
-        ConfigurationError: If ``max_per_tenant`` is present but not a positive integer.
+    to the default reads as applied.
     """
-    from ..fastmcp_server.resource_link_read_through import set_max_links_per_tenant
+    from ..fastmcp_server.resource_link_read_through import DEFAULT_MAX_LINKS_PER_TENANT, set_max_links_per_tenant
 
-    cap = _max_links_per_tenant(full_config)
+    section = typed_config(full_config).resource_links
+    cap = (section.max_per_tenant if section else None) or DEFAULT_MAX_LINKS_PER_TENANT
     set_max_links_per_tenant(cap)
     logger.debug("resource_links_max_per_tenant_set", max_per_tenant=cap)
-
-
-def _max_links_per_tenant(full_config: dict[str, Any]) -> int:
-    """``resource_links.max_per_tenant``, checked. Absent means the default."""
-    from ..fastmcp_server.resource_link_read_through import DEFAULT_MAX_LINKS_PER_TENANT
-
-    section = full_config.get("resource_links")
-    raw = section.get("max_per_tenant") if isinstance(section, dict) else None
-
-    if raw is None:
-        return DEFAULT_MAX_LINKS_PER_TENANT
-    if isinstance(raw, bool) or not isinstance(raw, int) or raw <= 0:
-        raise ConfigurationError(
-            f"Invalid resource_links.max_per_tenant {raw!r}. It must be a positive integer; "
-            f"omit the key entirely to keep the default of {DEFAULT_MAX_LINKS_PER_TENANT}."
-        )
-    return raw
 
 
 def _init_ui_resources_from_config(full_config: dict[str, Any]) -> None:
@@ -2386,20 +2412,8 @@ def _concurrency_limits(full_config: dict[str, Any]) -> dict[str, Any]:
             A negative one used to pass this check and fail only when it was
             applied, part-way through a reload.
     """
-    execution_config = full_config.get("execution", {})
-
-    global_limit_raw = execution_config.get("max_concurrency")
-    if global_limit_raw is not None:
-        # 0 or null in config means unlimited
-        global_limit = int(global_limit_raw) if global_limit_raw else 0
-    else:
-        global_limit = DEFAULT_GLOBAL_CONCURRENCY
-
-    default_mcp_server_limit_raw = execution_config.get("default_mcp_server_concurrency")
-    if default_mcp_server_limit_raw is not None:
-        default_mcp_server_limit = int(default_mcp_server_limit_raw) if default_mcp_server_limit_raw else 0
-    else:
-        default_mcp_server_limit = DEFAULT_PROVIDER_CONCURRENCY
+    execution = typed_config(full_config).execution
+    global_limit, default_mcp_server_limit = execution.max_concurrency, execution.default_mcp_server_concurrency
 
     # Collect per-mcp_server limits from mcp_servers section
     mcp_server_limits: dict[str, int] = {}
@@ -2410,18 +2424,15 @@ def _concurrency_limits(full_config: dict[str, Any]) -> dict[str, Any]:
             if pmc is not None:
                 mcp_server_limits[mcp_server_id] = int(pmc)
 
-    named = {
-        "execution.max_concurrency": global_limit,
-        "execution.default_mcp_server_concurrency": default_mcp_server_limit,
-        **{f"mcp_servers.{sid}.max_concurrency": limit for sid, limit in mcp_server_limits.items()},
-    }
-    negative = sorted(where for where, limit in named.items() if limit < 0)
+    negative = sorted(f"mcp_servers.{sid}.max_concurrency" for sid, limit in mcp_server_limits.items() if limit < 0)
     if negative:
         raise ValueError(f"{', '.join(negative)} must be 0 (no limit) or more")
 
     return {
-        "global_limit": global_limit,
-        "default_mcp_server_limit": default_mcp_server_limit,
+        "global_limit": DEFAULT_GLOBAL_CONCURRENCY if global_limit is None else global_limit,
+        "default_mcp_server_limit": (
+            DEFAULT_PROVIDER_CONCURRENCY if default_mcp_server_limit is None else default_mcp_server_limit
+        ),
         "mcp_server_limits": mcp_server_limits,
     }
 
@@ -2435,16 +2446,11 @@ def _init_tenant_limits_from_config(full_config: dict[str, Any]) -> None:
     frees slots that running calls hold nor refills a spent budget. An absent
     section removes every budget. See `tools/batch/tenant_admission.py`.
     """
-    limits = _tenant_limits(full_config)
+    budgets = typed_config(full_config).execution.tenant_limits or {}
+    limits = {tenant: TenantLimits(b.max_concurrency, b.rps, b.burst) for tenant, b in budgets.items()}
     configure_tenant_limits(limits)
     if limits:
         logger.info("tenant_limits_configured", entries=sorted(limits))
-
-
-def _tenant_limits(full_config: dict[str, Any]) -> dict[str, TenantLimits]:
-    """The checked ``execution.tenant_limits``, empty when there is none."""
-    execution_config = full_config.get("execution") or {}
-    return parse_tenant_limits(execution_config.get("tenant_limits") if isinstance(execution_config, dict) else None)
 
 
 def _init_ssrf_from_config(full_config: dict[str, Any]) -> None:
@@ -2568,7 +2574,7 @@ def _init_response_limit_from_config(full_config: dict[str, Any]) -> None:
 
 def _max_response_bytes(full_config: dict[str, Any]) -> int:
     try:
-        return resolve_max_response_bytes(full_config)
+        return resolve_max_response_bytes(typed_config(full_config).execution.max_response_bytes)
     except ValueError as e:
         raise ConfigurationError(str(e)) from e
 
@@ -2603,29 +2609,10 @@ def http_graceful_shutdown_timeout(full_config: dict[str, Any]) -> int | None:
 
     Whole seconds: uvicorn declares the option as ``int | None``, and a pod's
     ``terminationGracePeriodSeconds``, which has to exceed it, is counted in
-    whole seconds too. ``True`` is an ``int`` to ``isinstance`` and is refused
-    explicitly -- ``graceful_shutdown_timeout_s: yes`` is not a bound of 1.
-
-    Raises:
-        ConfigurationError: If ``http`` is not a mapping, or the key is present
-            and not a positive integer.
+    whole seconds too.
     """
-    section = full_config.get("http")
-    if section is None:
-        return None
-    if not isinstance(section, dict):
-        raise ConfigurationError(f"Invalid http section {section!r}. It must be a mapping.")
-
-    raw = section.get("graceful_shutdown_timeout_s")
-    if raw is None:
-        return None
-    if isinstance(raw, bool) or not isinstance(raw, int) or raw <= 0:
-        raise ConfigurationError(
-            f"Invalid http.graceful_shutdown_timeout_s {raw!r}. It must be a positive whole number of "
-            "seconds; omit the key entirely to keep uvicorn's default, which waits for in-flight "
-            "requests without a bound."
-        )
-    return raw
+    section = typed_config(full_config).http
+    return section.graceful_shutdown_timeout_s if section else None
 
 
 #: Every process-wide section, in the order startup has always applied them:
@@ -2751,25 +2738,19 @@ def check_process_config(full_config: dict[str, Any]) -> None:
     from ..domain.services.tool_access_resolver import configured_topology_mode
     from .catalogue_readiness import required_catalogue
 
+    typed_config(full_config)  # a plain dict is checked here; a loaded one was when it was loaded
     configured_topology_mode(full_config)
     required_catalogue(full_config)
     _auth_section(full_config)
     _param_validation_required(full_config)
-    _max_links_per_tenant(full_config)
     _max_response_bytes(full_config)
     _ui_resource_policies(full_config)
     _trusted_networks(full_config)
     _hot_load_trust(full_config)
-    # Checked, not applied: `run_http` reads it when the server starts (#1447).
-    http_graceful_shutdown_timeout(full_config)
     try:
         _concurrency_limits(full_config)
     except (TypeError, ValueError) as e:
-        raise ConfigurationError(f"Invalid concurrency limit in execution or mcp_servers: {e}") from e
-    try:
-        _tenant_limits(full_config)
-    except ValueError as e:
-        raise ConfigurationError(f"Invalid execution.tenant_limits: {e}") from e
+        raise ConfigurationError(f"Invalid concurrency limit in mcp_servers: {e}") from e
     try:
         build_validator_pipeline(_validator_specs(full_config))
     except (TypeError, ValueError) as e:

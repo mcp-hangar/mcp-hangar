@@ -22,6 +22,7 @@ import pytest
 
 from mcp_hangar import metrics as prometheus_metrics
 from mcp_hangar.context import identity_context_var
+from mcp_hangar.domain.config_model import build_config_model
 from mcp_hangar.domain.exceptions import ConfigurationError
 from mcp_hangar.domain.value_objects.identity import CallerIdentity, IdentityContext
 from mcp_hangar.fastmcp_server import resource_link_read_through as rt
@@ -371,6 +372,6 @@ class TestTheConfigSurface:
 
     def test_the_section_is_known_to_the_schema(self) -> None:
         """A key nothing reads is the failure `validate_config` exists to catch."""
-        assert validate_config({"resource_links": {"max_per_tenant": 2}}) == []
-        assert validate_config({"resource_links": {"max_per_tenantt": 2}}) != []
+        assert build_config_model({"resource_links": {"max_per_tenant": 2}}).problems == ()
+        assert build_config_model({"resource_links": {"max_per_tenantt": 2}}).problems != ()
         assert validate_config({"resource_linkss": {"max_per_tenant": 2}}) != []

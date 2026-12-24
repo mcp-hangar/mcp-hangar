@@ -20,7 +20,6 @@ from __future__ import annotations
 
 import os
 from collections.abc import Mapping
-from typing import Any
 
 #: 32 MiB. Up from the 10 MiB cap it replaces, which was checked only after a
 #: result had been read whole, so no result served before is refused now.
@@ -62,17 +61,16 @@ def parse_max_response_bytes(raw: object, where: str) -> int | None:
     return raw
 
 
-def resolve_max_response_bytes(full_config: Mapping[str, Any], env: Mapping[str, str] | None = None) -> int:
-    """The process-wide limit: ``MCP_MAX_RESPONSE_BYTES``, else ``execution.max_response_bytes``, else the default.
+def resolve_max_response_bytes(from_file: int | None, env: Mapping[str, str] | None = None) -> int:
+    """The process-wide limit: ``MCP_MAX_RESPONSE_BYTES``, else *from_file*, else the default.
+
+    *from_file* is ``execution.max_response_bytes``, checked by the configuration model.
 
     Raises:
-        ValueError: The value that applies is not a positive whole number.
+        ValueError: The variable is not a positive whole number.
     """
     env = os.environ if env is None else env
     from_env = parse_max_response_bytes(env.get(ENV_VAR) or None, ENV_VAR)
     if from_env is not None:
         return from_env
-    section = full_config.get("execution")
-    raw = section.get("max_response_bytes") if isinstance(section, dict) else None
-    from_file = parse_max_response_bytes(raw, "execution.max_response_bytes")
     return from_file if from_file is not None else DEFAULT_MAX_RESPONSE_BYTES

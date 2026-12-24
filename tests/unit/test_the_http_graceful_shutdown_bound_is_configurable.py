@@ -18,6 +18,7 @@ import uvicorn
 import yaml
 from structlog.testing import capture_logs
 
+from mcp_hangar.domain.config_model import build_config_model
 from mcp_hangar.domain.exceptions import ConfigurationError
 from mcp_hangar.server.bootstrap import ApplicationContext
 from mcp_hangar.server.config import (
@@ -26,7 +27,7 @@ from mcp_hangar.server.config import (
     http_graceful_shutdown_timeout,
     load_config_from_file,
 )
-from mcp_hangar.server.config_schema import ConfigSchemaError, validate_config
+from mcp_hangar.server.config_schema import ConfigSchemaError
 from mcp_hangar.server.lifecycle import ServerLifecycle
 
 KEY = "graceful_shutdown_timeout_s"
@@ -129,19 +130,19 @@ class TestABadBoundIsRefused:
             check_process_config({"mcp_servers": {}, "http": {KEY: value}})
 
     def test_an_http_section_that_is_not_a_mapping_is_refused(self) -> None:
-        with pytest.raises(ConfigurationError, match="Invalid http section"):
+        with pytest.raises(ConfigurationError, match="http: must be a mapping"):
             http_graceful_shutdown_timeout({"http": 90})
 
 
 class TestTheSchemaKnowsTheKey:
     def test_the_key_is_accepted(self) -> None:
-        assert validate_config({"mcp_servers": {}, "http": {KEY: 90}}) == []
+        assert build_config_model({"http": {KEY: 90}}).problems == ()
 
     def test_a_misspelled_key_is_reported(self) -> None:
-        [problem] = validate_config({"mcp_servers": {}, "http": {"graceful_shutdown_timeout": 90}})
+        [problem] = build_config_model({"http": {"graceful_shutdown_timeout": 90}}).problems
 
-        assert "http has unknown key(s) ['graceful_shutdown_timeout']" in problem
-        assert KEY in problem
+        assert problem.path == "http.graceful_shutdown_timeout"
+        assert KEY in problem.message
 
     def test_strict_mode_refuses_a_misspelled_key_from_a_file(self, tmp_path, monkeypatch) -> None:
         monkeypatch.setenv("HANGAR_CONFIG_STRICT", "1")

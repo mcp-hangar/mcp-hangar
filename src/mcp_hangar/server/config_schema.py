@@ -30,6 +30,10 @@ drifted schema **rejects a valid config**, which is strictly worse than
 accepting a typo: one is a gateway that will not start, the other is a setting
 that did not apply.
 
+A section with a model in `domain.config_model` is checked there, down to its
+leaves, and is `None` here (ADR-032). This module imports nothing from the
+package, because the docs gate loads it by path.
+
 So a section whose children are an open-ended map -- `mcp_servers`,
 `auth.role_assignments`, `persistence.postgresql` -- is listed as opaque
 (`None`) rather than guessed at.
@@ -133,12 +137,7 @@ SECTIONS: dict[str, frozenset[str] | None] = {
     # `DiscoveryConfig.from_dict` (#1664).
     "discovery": frozenset({"auto_register", "enabled", "lifecycle", "refresh_interval_s", "security", "sources"}),
     "event_store": frozenset({"allow_memory_fallback", "driver", "enabled", "path"}),
-    # `tenant_limits` (#1445), read by `config._init_tenant_limits_from_config`,
-    # which checks the keys of each entry itself. `max_response_bytes` (#1613),
-    # read by `response_limit.resolve_max_response_bytes`.
-    "execution": frozenset(
-        {"default_mcp_server_concurrency", "max_concurrency", "max_response_bytes", "tenant_limits"}
-    ),
+    "execution": None,  # typed: `domain.config_model` holds its keys and checks them (ADR-032)
     # `param_validation.required` (ADR-025). Global to the front door: the
     # condition is a property of the request, not of one upstream.
     "headers": frozenset({"param_validation"}),
@@ -148,9 +147,7 @@ SECTIONS: dict[str, frozenset[str] | None] = {
     "hot_loading": frozenset(
         {"allow_force_unverified", "cache", "enabled", "inherit_env", "registry", "secrets", "trusted_namespaces"}
     ),
-    # `graceful_shutdown_timeout_s` (#1447), read by `config.http_graceful_shutdown_timeout`
-    # for `serve --http`, which hands it to uvicorn.
-    "http": frozenset({"graceful_shutdown_timeout_s"}),
+    "http": None,  # typed
     "interceptors": frozenset({"validators"}),
     "logging": frozenset({"file", "json_format", "level"}),
     # `audit.enabled` (#1327), read by `bootstrap/observability._parse_observability_config`.
@@ -163,8 +160,7 @@ SECTIONS: dict[str, frozenset[str] | None] = {
     # one you nested it in.
     "rate_limit": frozenset({"burst", "per_caller", "rps"}),
     "relay_tasks_enabled": None,  # a bool, not a section
-    # `max_per_tenant` (#1146), read by `config._init_resource_links_from_config`.
-    "resource_links": frozenset({"max_per_tenant"}),
+    "resource_links": None,  # typed
     "retry": frozenset({"default_policy", "per_mcp_server"}),
     # `trusted_networks` (#1752), read by `config._init_ssrf_from_config`.
     "ssrf": frozenset({"trusted_networks"}),
