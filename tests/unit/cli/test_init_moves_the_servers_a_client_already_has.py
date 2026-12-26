@@ -94,6 +94,44 @@ def test_init_succeeds(machine) -> None:
     assert machine["result"].exit_code == 0, machine["result"].output
 
 
+def test_repeated_non_interactive_init_preserves_imported_servers_and_pins(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home_path = tmp_path / "home"
+    home_path.mkdir()
+    project = tmp_path / "project"
+    project.mkdir()
+    monkeypatch.setenv("HOME", str(home_path))
+    monkeypatch.delenv("MCP_CONFIG", raising=False)
+    monkeypatch.chdir(project)
+    monkeypatch.setattr(init_module, "detect_dependencies", lambda: NPX_ONLY)
+    client = project / ".mcp.json"
+    original = json.dumps({"mcpServers": {"alpha": _server("alpha_echo")}})
+    client.write_text(original)
+    config = tmp_path / "hangar.yaml"
+    runner = CliRunner()
+    args = ["init", "-y", "--client", "claude-code-project", "--config-path", str(config)]
+
+    first = runner.invoke(app, args)
+    assert first.exit_code == 0, first.output
+    first_server = yaml.safe_load(config.read_text())["mcp_servers"]["alpha"]
+    assert first_server["tool_projection"]["pins"]
+
+    client.write_text(json.dumps({"mcpServers": {**_servers(client), "beta": _server("beta_echo")}}))
+    second = runner.invoke(app, args)
+    assert second.exit_code == 0, second.output
+    servers = yaml.safe_load(config.read_text())["mcp_servers"]
+    assert set(servers) == {"alpha", "beta"}
+    assert servers["alpha"] == first_server
+    assert servers["beta"]["tool_projection"]["pins"]
+    assert list(_servers(client)) == [HANGAR_ENTRY_NAME]
+
+    # Adding beta is a client edit, so undo requires the existing force opt-in.
+    undo = runner.invoke(app, ["init", "--undo", "--force"])
+    assert undo.exit_code == 0, undo.output
+    assert client.read_text() == original
+
+
 def test_each_client_whose_servers_moved_holds_only_the_hangar_entry(machine) -> None:
     assert list(_servers(machine["project"] / ".mcp.json")) == [HANGAR_ENTRY_NAME]
     assert list(_servers(machine["home"] / ".claude.json")) == [HANGAR_ENTRY_NAME]

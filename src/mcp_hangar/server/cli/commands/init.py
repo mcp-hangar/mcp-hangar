@@ -692,11 +692,11 @@ def init_command(  # noqa: C901 -- baseline CC=49; split before extending
 
     if config_mgr.exists() and not reset:
         if non_interactive:
-            # Non-interactive mode: always backup and overwrite
+            # Non-interactive init keeps the existing configuration unless reset was requested.
             backup_path = config_mgr.backup()
             if backup_path:
                 console.print(f"  [dim]Backed up existing config to: {backup_path}[/dim]")
-            action = ExistingConfigAction.BACKUP_OVERWRITE
+            action = ExistingConfigAction.MERGE
         else:
             # Interactive mode: prompt for action
             action = _prompt_existing_config_action(config_mgr, selected_mcp_servers)
