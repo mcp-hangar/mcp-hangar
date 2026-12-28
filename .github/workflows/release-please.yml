@@ -90,7 +90,7 @@ jobs:
       # is skipped and release-please falls back to the built-in GITHUB_TOKEN
       # below (its own default), so the release pipeline never hard-fails on a
       # missing/rotated app secret.
-      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3
+      - uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3
         id: app-token
         if: ${{ env.RELEASE_BOT_APP_ID != '' && steps.guard.outputs.skip != 'true' }}
         with:
@@ -109,7 +109,7 @@ jobs:
           echo "::warning::RELEASE_BOT_APP_ID is configured but the app token step produced nothing;"\
                "falling back to GITHUB_TOKEN. Check the app installation and its permissions."
 
-      - uses: googleapis/release-please-action@668c1de704f17c706ec89857d41bc761a4835d9a # v5
+      - uses: googleapis/release-please-action@27f1e904f8f8f51ba798e71484ab92895a74d0dc # v5
         id: release-please
         if: ${{ steps.guard.outputs.skip != 'true' }}
         with:
