@@ -33,6 +33,7 @@ logger = logging.getLogger(__name__)
 #: refused ``hangar_call`` carries.
 INVALID_X_MCP_HEADER = "invalid_x_mcp_header"
 HEADER_EXPOSURE_REFUSE_BOOT = "header_exposure_refuse_boot"
+HEADER_EXPOSURE_WITHDRAW = "header_exposure_withdraw"
 
 
 @dataclass(frozen=True)

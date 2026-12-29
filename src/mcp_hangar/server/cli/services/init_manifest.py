@@ -7,22 +7,27 @@ longer the file the user had before Hangar, and a project-level
 
 Now the first run copies the pre-Hangar bytes of each client file into the
 Hangar state directory and records the file in a manifest there, with the hash
-of what `init` wrote. A later run finds the file in the manifest and keeps that
-first backup. `restore()` puts every file back byte-for-byte and removes the
-manifest, and refuses if a file changed since `init` wrote it, unless forced.
+of what `init` wrote and the server entries it changed. A later run finds the
+file in the manifest and keeps that first backup.
+
+`restore()` puts a file nobody touched since back byte-for-byte. A client writes
+to its own config, though: Claude Code rewrites `~/.claude.json` on every run. In
+a file that changed, only the entries `init` changed are put back and the rest is
+kept (#2518). A file where one of those entries was edited is refused, unless
+forced, and stays in the manifest; the other files are restored all the same.
 """
 
 from __future__ import annotations
 
-import difflib
 import hashlib
 import json
 import os
 import shutil
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
-from .config_file import default_event_store_path
+from .config_file import default_event_store_path, write_private
 
 _MANIFEST_NAME = "init-manifest.json"
 _BACKUP_DIR = "init-backups"
@@ -57,7 +62,9 @@ def _save(files: dict[str, dict]) -> None:
         return
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps({"version": _VERSION, "files": files}, indent=2) + "\n", encoding="utf-8")
+    # Owner-only: the recorded entries hold their `env` and `headers`.
+    tmp.unlink(missing_ok=True)
+    write_private(tmp, json.dumps({"version": _VERSION, "files": files}, indent=2) + "\n")
     os.replace(tmp, path)
 
 
@@ -90,12 +97,11 @@ def remember_original(path: Path) -> Path | None:
 
 
 def record_written(path: Path, before: bytes | None) -> None:
-    """Record the hash of what `init` just wrote to *path*, so a later edit can be seen.
+    """Record what `init` just changed in *path*: the server entries, and the hash of the whole file.
 
     *before* is what the file held just before this write (None: it did not
-    exist). The recorded hash moves forward only while the file still was what
-    `init` last wrote, or `init` has not written it yet: a file the user edited
-    in between keeps the old hash, so undo still refuses to overwrite the edits.
+    exist). The hash stands for "nobody but `init` wrote here since the backup",
+    so it is dropped for good once *before* is not what `init` last wrote.
     """
     files = _load()
     key = str(path.absolute())
@@ -103,15 +109,34 @@ def record_written(path: Path, before: bytes | None) -> None:
     if entry is None:
         return
     previous = entry.get("written_sha256")
-    if previous is None or (before is not None and _sha256(before) == previous):
-        entry["written_sha256"] = _sha256(path.read_bytes())
-        files[key] = entry
-        _save(files)
+    changes = entry.get("servers")
+    first_write = changes is None and previous is None
+    if first_write:
+        changes = {}
+    elif changes is None:
+        changes = _changes_of_an_older_init(entry, before or b"{}")
+        if changes is None:
+            return  # nothing says which entries were init's, so undo keeps refusing this file
+
+    after = path.read_bytes()
+    old, new = _servers(json.loads(before or b"{}")), _servers(json.loads(after))
+    for name in old.keys() | new.keys():
+        if old.get(name) == new.get(name):
+            continue
+        # An entry `init` wrote keeps its first `before`. One it moved out and the
+        # user added again is the user's, so the newer value is the one to return.
+        known = changes.get(name)
+        original = known["before"] if known and known["after"] is not None else old.get(name)
+        changes[name] = {"before": original, "after": new.get(name)}
+    entry["servers"] = changes
+    unbroken = first_write or (before is not None and _sha256(before) == previous)
+    entry["written_sha256"] = _sha256(after) if unbroken else None
+    _save(files)
 
 
 @dataclass(frozen=True)
 class Changed:
-    """A client file that is no longer what `init` wrote."""
+    """A client file that was not restored, and why."""
 
     path: Path
     summary: str
@@ -124,51 +149,115 @@ class RestoreResult:
     refused: list[Changed]
 
 
-def restore(*, force: bool = False) -> RestoreResult | None:
-    """Put every file in the manifest back as it was before `init`. None when there is no manifest.
+class _NotRestorableError(Exception):
+    """This file cannot be put back without losing something the user did."""
 
-    Nothing is touched when any file changed since `init` wrote it and *force* is
-    not given: the result lists them, with a summary of the difference.
+
+def restore(*, force: bool = False) -> RestoreResult | None:
+    """Undo what `init` did to each file in the manifest. None when there is no manifest.
+
+    Each file stands alone: one that is refused is left as it is and stays in the
+    manifest, the others are restored. *force* puts every whole file back as it
+    was before `init`, dropping whatever was written to it since.
     """
     files = _load()
     if not files:
         return None
 
-    refused: list[Changed] = []
-    for key, entry in files.items():
+    result = RestoreResult([], [], [])
+    for key, entry in list(files.items()):
         path = Path(key)
-        if not path.is_file() or force:
+        backup = Path(str(entry["backup"])) if entry.get("existed") and entry.get("backup") else None
+        try:
+            original = backup.read_bytes() if backup else None
+            current = path.read_bytes() if path.is_file() else None
+            content = original if force or current is None else _undone(entry, current, original)
+            if content is not None:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(content)
+                result.restored.append(path)
+            elif current is not None:
+                path.unlink()
+                result.removed.append(path)
+        except _NotRestorableError as exc:
+            result.refused.append(Changed(path, str(exc)))
             continue
-        current = path.read_bytes()
-        if entry.get("written_sha256") != _sha256(current):
-            refused.append(Changed(path, _difference(entry, current)))
-    if refused:
-        return RestoreResult([], [], refused)
-
-    restored: list[Path] = []
-    removed: list[Path] = []
-    for key, entry in files.items():
-        path = Path(key)
-        backup = entry.get("backup")
-        if entry.get("existed") and backup:
-            original = Path(str(backup)).read_bytes()
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(original)
-            restored.append(path)
-            Path(str(backup)).unlink(missing_ok=True)
-        elif path.is_file():
-            path.unlink()
-            removed.append(path)
-    _save({})
-    return RestoreResult(restored, removed, [])
+        except OSError as exc:
+            result.refused.append(Changed(path, f"cannot be restored ({exc})"))
+            continue
+        del files[key]
+        _save(files)
+        if backup:
+            backup.unlink(missing_ok=True)
+    return result
 
 
-def _difference(entry: dict, current: bytes) -> str:
-    """A short account of how the file now differs from what the backup would restore."""
-    backup = entry.get("backup")
-    before = Path(str(backup)).read_text(encoding="utf-8", errors="replace").splitlines() if backup else []
-    after = current.decode("utf-8", errors="replace").splitlines()
-    delta = list(difflib.unified_diff(before, after, lineterm="", n=0))
-    added = sum(1 for line in delta if line.startswith("+") and not line.startswith("+++"))
-    removed = sum(1 for line in delta if line.startswith("-") and not line.startswith("---"))
-    return f"changed since init wrote it; against the original: +{added} -{removed} lines"
+def _undone(entry: dict[str, Any], current: bytes, original: bytes | None) -> bytes | None:
+    """*current* without what `init` did to it; None when nothing but `init` made the file."""
+    if _sha256(current) in (entry.get("written_sha256"), entry.get("original_sha256")):
+        return original
+
+    try:
+        document = json.loads(current) or {}
+        servers = dict(_servers(document))
+    except ValueError as exc:
+        raise _NotRestorableError("changed since init wrote it, and its server list cannot be read") from exc
+    changes = entry.get("servers")
+    if changes is None:
+        changes = _changes_of_an_older_init(entry, current)
+    if changes is None:
+        raise _NotRestorableError(
+            "changed since init wrote it, and the older init that wrote it did not record its entries"
+        )
+    edited = [name for name, change in changes.items() if servers.get(name) not in (change["before"], change["after"])]
+    if edited:
+        raise _NotRestorableError(f"changed since init wrote it: {', '.join(sorted(edited))} in mcpServers")
+
+    for name, change in changes.items():
+        if change["before"] is None:
+            servers.pop(name, None)
+        else:
+            servers[name] = change["before"]
+    if servers or "mcpServers" in (json.loads(original or b"{}") or {}):
+        document["mcpServers"] = servers
+    else:
+        document.pop("mcpServers", None)
+    if original is None and not document:
+        return None
+    return (json.dumps(document, indent=2) + "\n").encode()
+
+
+def _servers(document: Any) -> dict[str, Any]:
+    """The `mcpServers` map of a client file; empty when it has none. ValueError when it is not a map."""
+    if not document:
+        return {}
+    servers = (document.get("mcpServers") or {}) if isinstance(document, dict) else None
+    if not isinstance(servers, dict):
+        raise ValueError("no server list here")
+    return servers
+
+
+def _changes_of_an_older_init(entry: dict[str, Any], current: bytes) -> dict[str, dict[str, Any]] | None:
+    """The entries changed by an `init` that recorded only a hash (up to 2.44.0), or None.
+
+    What it wrote is rebuilt from the backup: the original without the servers now
+    missing from *current*, plus the Hangar entry. The recorded hash says whether
+    that is right; when it is not, one of those entries was edited since.
+    """
+    from .mcp_clients import HANGAR_ENTRY_NAME  # it imports this module
+
+    try:
+        document = json.loads(Path(str(entry["backup"])).read_bytes() if entry.get("backup") else b"{}") or {}
+        original, now = _servers(document), _servers(json.loads(current))
+    except (OSError, ValueError):
+        return None
+    written = {name: value for name, value in original.items() if name in now}
+    written[HANGAR_ENTRY_NAME] = now.get(HANGAR_ENTRY_NAME)
+    rebuilt = json.dumps({**document, "mcpServers": written}, indent=2) + "\n"
+    if _sha256(rebuilt.encode()) != entry.get("written_sha256"):
+        return None
+    return {
+        name: {"before": original.get(name), "after": written.get(name)}
+        for name in original.keys() | written.keys()
+        if original.get(name) != written.get(name)
+    }
