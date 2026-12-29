@@ -22,18 +22,18 @@ from typer.testing import CliRunner
 
 from mcp_hangar.application.commands import ReloadConfigurationCommand
 from mcp_hangar.application.commands.reload_handler import ReloadConfigurationHandler
-from mcp_hangar.auth.config import parse_auth_config
 from mcp_hangar.domain.events import ConfigurationReloadFailed
 from mcp_hangar.domain.exceptions import ConfigurationError
 from mcp_hangar.server.config import ServerConfigLoader, check_process_config, load_configuration
 from mcp_hangar.server.state import GROUPS, get_runtime
+from tests._auth_config import read_auth_section
 
 NOT_BOOLEANS = ["false", "False", "no", "off", "0", "true", "", 0, 1, None, "${X}"]
 
 
 def _at(path: str, value: Any) -> dict[str, Any]:
     """An `auth` section with *value* at *path* (dotted, below `auth`)."""
-    if path.startswith("oidc.issuers[0]."):
+    if path.startswith("oidc.issuers.0."):
         return {"oidc": {"issuers": [{"issuer": "https://idp.example.test", path.rsplit(".", 1)[1]: value}]}}
     section: dict[str, Any] = {}
     node = section
@@ -52,8 +52,8 @@ FIELDS = [
     "oidc.enabled",
     "oidc.require_tenant",
     "oidc.strict_tenant_audience",
-    "oidc.issuers[0].require_tenant",
-    "oidc.issuers[0].strict_tenant_audience",
+    "oidc.issuers.0.require_tenant",
+    "oidc.issuers.0.strict_tenant_audience",
     "opa.enabled",
     "opa.require_both",
 ]
@@ -63,20 +63,20 @@ class TestTheParser:
     @pytest.mark.parametrize("value", NOT_BOOLEANS, ids=repr)
     @pytest.mark.parametrize("field", FIELDS)
     def test_a_value_that_is_not_a_boolean_refuses_naming_the_key(self, field: str, value: Any) -> None:
-        with pytest.raises(ConfigurationError, match=re.escape(f"auth.{field} must be")):
-            parse_auth_config(_at(field, value))
+        with pytest.raises(ConfigurationError, match=re.escape(f"auth.{field}: must be true or false")):
+            read_auth_section(_at(field, value))
 
     @pytest.mark.parametrize("value", [True, False])
     def test_allow_anonymous_reads_a_boolean_as_written(self, value: bool) -> None:
-        assert parse_auth_config({"allow_anonymous": value}).allow_anonymous is value
+        assert read_auth_section({"allow_anonymous": value}).allow_anonymous is value
 
     @pytest.mark.parametrize("value", [True, False])
     @pytest.mark.parametrize("field", FIELDS)
     def test_every_field_accepts_a_boolean(self, field: str, value: bool) -> None:
-        parse_auth_config(_at(field, value))
+        read_auth_section(_at(field, value))
 
     def test_absent_keys_keep_their_defaults(self) -> None:
-        config = parse_auth_config({})
+        config = read_auth_section({})
 
         assert config.enabled is False
         assert config.allow_anonymous is False
@@ -84,7 +84,7 @@ class TestTheParser:
         assert config.api_key.enabled is True
 
     def test_an_issuer_still_inherits_the_top_level_settings(self) -> None:
-        config = parse_auth_config(
+        config = read_auth_section(
             {"oidc": {"require_tenant": True, "strict_tenant_audience": True, "issuers": [{"issuer": "https://a"}]}}
         )
 

@@ -22,8 +22,8 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from starlette.testclient import TestClient
 
 from mcp_hangar.auth.bootstrap import AuthComponents, bootstrap_auth
-from mcp_hangar.auth.config import parse_auth_config
 from mcp_hangar.auth.infrastructure.jwt_authenticator import JWTAuthenticator
+from tests._auth_config import read_auth_section
 
 from ._front_door_harness import TENANT_A, front_door, jsonrpc
 
@@ -54,7 +54,7 @@ class _StubJwksClient:
 
 def _auth() -> AuthComponents:
     components = bootstrap_auth(
-        parse_auth_config(
+        read_auth_section(
             {
                 "enabled": True,
                 "api_key": {"enabled": False},

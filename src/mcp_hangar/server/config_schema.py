@@ -116,28 +116,14 @@ SECTIONS: dict[str, frozenset[str] | None] = {
     # An id -> spec map; specs are checked against SERVER_SPEC_KEYS instead.
     "mcp_servers": None,
     "approvals": frozenset({"channel", "delivery", "enabled", "slack", "stdio_wait_seconds", "webhook"}),
-    "auth": frozenset(
-        {
-            "allow_anonymous",
-            "api_key",
-            "enabled",
-            "oidc",
-            "opa",
-            "rate_limit",
-            "role_assignments",
-            # The declared principal for a stdio session (ADR-026), read by
-            # `auth/config.parse_auth_config`. Ignored over HTTP.
-            "stdio",
-            "storage",
-        }
-    ),
+    "auth": None,  # typed: `domain.config_model` holds its keys and checks them (ADR-032)
     "config_reload": frozenset({"enabled", "interval_s", "use_watchdog"}),
     "coordination": frozenset({"lease_ttl_s", "renew_deadline_s", "renew_interval_s"}),
     # `lifecycle` holds default_ttl_s, check_interval_s and drain_timeout_s, read by
     # `DiscoveryConfig.from_dict` (#1664).
     "discovery": frozenset({"auto_register", "enabled", "lifecycle", "refresh_interval_s", "security", "sources"}),
     "event_store": frozenset({"allow_memory_fallback", "driver", "enabled", "path"}),
-    "execution": None,  # typed: `domain.config_model` holds its keys and checks them (ADR-032)
+    "execution": None,  # typed
     # `param_validation.required` (ADR-025). Global to the front door: the
     # condition is a property of the request, not of one upstream.
     "headers": frozenset({"param_validation"}),
