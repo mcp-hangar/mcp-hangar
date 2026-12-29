@@ -67,6 +67,10 @@
   color: c2c2c2
   description: Nice to have; no deadline
 
+- name: triaged
+  color: 0e8a16
+  description: Reviewed and accepted by a maintainer; open for a contributor to work on
+
 - name: agent-friendly
   color: 0e8a16
   description: Suitable for AI agent (Copilot/Claude) -- well-scoped, <=400 LOC, no sensitive paths
