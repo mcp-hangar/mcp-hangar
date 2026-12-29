@@ -21,10 +21,10 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from structlog.testing import capture_logs
 
 from mcp_hangar.auth.bootstrap import AuthComponents, bootstrap_auth
-from mcp_hangar.auth.config import parse_auth_config
 from mcp_hangar.auth.infrastructure.jwt_authenticator import JWTAuthenticator
 from mcp_hangar.domain.contracts.authentication import AuthRequest
 from mcp_hangar.domain.exceptions import ConfigurationError, InvalidCredentialsError
+from tests._auth_config import read_auth_section
 
 pytestmark = pytest.mark.security
 
@@ -57,7 +57,7 @@ def _issuer_entry(issuer: str, **extra: Any) -> dict[str, Any]:
 
 
 def _boot(issuers: list[dict[str, Any]], role_assignments: list[dict[str, str]] | None = None) -> AuthComponents:
-    config = parse_auth_config(
+    config = read_auth_section(
         {
             "enabled": True,
             "api_key": {"enabled": False},
@@ -188,16 +188,16 @@ class TestAMalformedBindingRefusesTheConfig:
         # Ignoring a binding that cannot be read would let the issuer name any
         # tenant, which is the opposite of what was asked for.
         with pytest.raises(ConfigurationError, match="allowed_tenants"):
-            parse_auth_config({"oidc": {"enabled": True, "issuers": [_issuer_entry(_ISSUER_A, allowed_tenants=value)]}})
+            read_auth_section({"oidc": {"enabled": True, "issuers": [_issuer_entry(_ISSUER_A, allowed_tenants=value)]}})
 
     def test_a_present_but_empty_key_refuses_the_config(self):
         # YAML `allowed_tenants:` with nothing after it is null; read as absent
         # it would leave the issuer unbound while the file looks bound.
         with pytest.raises(ConfigurationError, match="allowed_tenants"):
-            parse_auth_config({"oidc": {"enabled": True, "issuers": [_issuer_entry(_ISSUER_A, allowed_tenants=None)]}})
+            read_auth_section({"oidc": {"enabled": True, "issuers": [_issuer_entry(_ISSUER_A, allowed_tenants=None)]}})
 
     def test_an_absent_key_leaves_the_issuer_unbound(self):
-        config = parse_auth_config({"oidc": {"enabled": True, "issuers": [_issuer_entry(_ISSUER_A)]}})
+        config = read_auth_section({"oidc": {"enabled": True, "issuers": [_issuer_entry(_ISSUER_A)]}})
 
         assert config.oidc.issuers[0].allowed_tenants is None
 
@@ -205,7 +205,7 @@ class TestAMalformedBindingRefusesTheConfig:
     def test_a_top_level_list_refuses_the_config(self, issuers: list[dict[str, Any]]):
         # Copied to every issuer it would bind nothing; on the single-issuer
         # form it would be ignored. Either way it must not pass silently.
-        with pytest.raises(ConfigurationError, match="allowed_tenants is per issuer"):
-            parse_auth_config(
+        with pytest.raises(ConfigurationError, match=r"auth\.oidc\.allowed_tenants: is per issuer"):
+            read_auth_section(
                 {"oidc": {"enabled": True, "issuer": _ISSUER_A, "allowed_tenants": ["team-a"], "issuers": issuers}}
             )

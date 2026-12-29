@@ -35,6 +35,16 @@ FrozenMap = Annotated[
 ]
 
 
+def _items(raw: Any) -> Any:
+    if not isinstance(raw, list):
+        raise ValueError(f"must be a list, got {type(raw).__name__}")
+    return tuple(raw)
+
+
+#: A list, typed by its entries, that cannot be changed after the model is built.
+FrozenList = Annotated[tuple[_V, ...], BeforeValidator(_items)]
+
+
 def reads_as(read: Callable[[Any], Any]) -> WrapValidator:
     """In 2.x, keep a value the strict type rejects as *read* reads it, *read* being the 2.41.0 reader's conversion.
 

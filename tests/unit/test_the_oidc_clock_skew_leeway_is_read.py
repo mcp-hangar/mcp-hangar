@@ -8,8 +8,9 @@ from __future__ import annotations
 
 import pytest
 
-from mcp_hangar.auth.config import MAX_CLOCK_SKEW_LEEWAY_SECONDS, parse_auth_config
+from mcp_hangar.domain.config_model.auth import MAX_CLOCK_SKEW_LEEWAY_SECONDS
 from mcp_hangar.domain.exceptions import ConfigurationError
+from tests._auth_config import read_auth_section
 
 
 def _oidc(**extra):
@@ -17,7 +18,7 @@ def _oidc(**extra):
 
 
 def test_the_default_is_unchanged():
-    config = parse_auth_config(_oidc())
+    config = read_auth_section(_oidc())
 
     assert config.oidc.clock_skew_leeway_seconds == 60
     assert config.oidc.resolved_issuers()[0].clock_skew_leeway_seconds == 60
@@ -25,14 +26,14 @@ def test_the_default_is_unchanged():
 
 @pytest.mark.parametrize("seconds", [0, 5, MAX_CLOCK_SKEW_LEEWAY_SECONDS])
 def test_a_configured_leeway_reaches_the_issuer_the_validator_is_built_from(seconds):
-    config = parse_auth_config(_oidc(clock_skew_leeway_seconds=seconds))
+    config = read_auth_section(_oidc(clock_skew_leeway_seconds=seconds))
 
     assert config.oidc.clock_skew_leeway_seconds == seconds
     assert config.oidc.resolved_issuers()[0].clock_skew_leeway_seconds == seconds
 
 
 def test_an_issuer_inherits_the_leeway_and_may_override_it():
-    config = parse_auth_config(
+    config = read_auth_section(
         _oidc(
             clock_skew_leeway_seconds=5,
             issuers=[
@@ -48,11 +49,11 @@ def test_an_issuer_inherits_the_leeway_and_may_override_it():
 @pytest.mark.parametrize("bad", [-1, MAX_CLOCK_SKEW_LEEWAY_SECONDS + 1, "5", 2.5, True, None])
 def test_a_value_that_is_not_a_bounded_whole_number_refuses_the_configuration(bad):
     with pytest.raises(ConfigurationError, match="clock_skew_leeway_seconds"):
-        parse_auth_config(_oidc(clock_skew_leeway_seconds=bad))
+        read_auth_section(_oidc(clock_skew_leeway_seconds=bad))
 
 
 def test_a_bad_per_issuer_value_names_where_it_is():
-    with pytest.raises(ConfigurationError, match=r"oidc\.issuers\.clock_skew_leeway_seconds"):
-        parse_auth_config(
+    with pytest.raises(ConfigurationError, match=r"auth\.oidc\.issuers\.0\.clock_skew_leeway_seconds"):
+        read_auth_section(
             _oidc(issuers=[{"issuer": "https://a.example", "audience": "api", "clock_skew_leeway_seconds": -5}])
         )

@@ -2,6 +2,8 @@
 
 See [docs/development/CONTRIBUTING.md](https://github.com/mcp-hangar/docs/blob/main/development/CONTRIBUTING.md) for the full contributing guide.
 
+First contribution? Link an issue that a maintainer has labelled `triaged` or `agent-friendly` (`Closes #N` or `Refs #N`) before you open the pull request.
+
 ## Repository Structure
 
 The Python core lives at the repository root. Related components — the

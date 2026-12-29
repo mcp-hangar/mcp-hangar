@@ -1,5 +1,6 @@
 """Thread-safe stdio client with proper message correlation."""
 
+import atexit
 import io
 import json
 import os
@@ -35,12 +36,45 @@ _STDERR_DRAIN_S = 1.0
 _STDERR_DRAIN_MAX_BYTES = 64 * 1024
 #: How long to wait for an exit code once stdout and stderr are read.
 _EXIT_WAIT_S = 0.2
+#: How long an exiting process waits for the readers of closed clients, all of
+#: them together. More than one needs to collect stderr and an exit code, and
+#: less than the grace a signalled gateway has to exit (`STDIO_EXIT_GRACE_S`).
+_READER_EXIT_S = 1.5
 #: Upstream notifications waiting for their router at most.
 _NOTIFICATION_BACKLOG = 256
 #: The most of one line read at a time, so a line past the limit is noticed within one chunk of it.
 _READ_CHUNK = 64 * 1024
 #: How much of each end of a line past the limit is kept, to find the request it answers.
 _ID_WINDOW = 4096
+
+#: Readers whose client was closed, until they end. A dict for its atomic
+#: operations: `close` may run in a signal handler that interrupted another
+#: `close` on the same thread, so a lock here could deadlock.
+_closed_readers: dict[threading.Thread, None] = {}
+
+
+def _remember_closed_reader(reader: threading.Thread) -> None:
+    """Have the process wait for *reader* when it exits, and forget those that ended."""
+    for known in list(_closed_readers):
+        if not known.is_alive():
+            _closed_readers.pop(known, None)
+    _closed_readers[reader] = None
+
+
+@atexit.register
+def _wait_for_closed_readers() -> None:
+    """Let the readers of closed clients finish logging before the interpreter shuts down (#2508).
+
+    A reader logs its process's exit to stderr. It is a daemon thread, and one
+    stopped inside that write never gives the stderr buffer back: the
+    interpreter then aborts at its last flush, and a command that succeeded
+    exits with -6. Here rather than in `close`, which runs under its server's
+    lock, for one server after another. A reader still blocked when the time is
+    up, on a stdout that a child of its process holds open, writes nothing.
+    """
+    deadline = time.monotonic() + _READER_EXIT_S
+    for reader in list(_closed_readers):
+        reader.join(timeout=max(0.0, deadline - time.monotonic()))
 
 
 @dataclass(frozen=True)
@@ -540,6 +574,7 @@ class StdioClient:
             return
 
         self.closed = True
+        _remember_closed_reader(self.reader_thread)
 
         # Try graceful shutdown via RPC
         try:
