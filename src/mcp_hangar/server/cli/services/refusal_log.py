@@ -20,6 +20,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
+from ....pin_recheck import RECHECK_CORRELATION_ID
+
 #: The stored event types that say a call was refused or an approval was not given.
 REFUSAL_EVENT_TYPES = (
     "ToolCallRefused",
@@ -244,6 +246,9 @@ def _gate_and_reason(event_type: str, data: dict[str, Any]) -> tuple[str, str]:
         if isinstance(change := data.get("change"), dict):
             what = f"{change.get('class') or 'no class'} ({change.get('reason')})"
             reason += f"; {what}, {'refused' if data.get('refused') else 'served'}"
+        if data.get("correlation_id") == RECHECK_CORRELATION_ID:
+            # Written when the change was found; each call refused for it is a row of its own (#2517).
+            reason += "; when the change was found, not a call"
         return "digest_pin", reason
     if event_type == "ToolApprovalDenied":
         return "approval", f"denied by {data.get('decided_by', '')}: {data.get('reason') or 'no reason given'}"
