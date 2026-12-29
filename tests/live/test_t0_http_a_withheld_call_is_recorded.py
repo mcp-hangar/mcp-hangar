@@ -5,6 +5,7 @@ BLACK-BOX, with the shipped CLI and a REAL ``mcp-hangar serve --http`` in
 withheld twice over: drifted from its pin, and flagged at its first pin. Each
 call of it leaves one ``ToolCallRefused``. The gateway is stopped right after the
 last call, so a record still waiting to be written then is written by the stop.
+The same over stdio, where the client leaves right after its one call.
 
 Skip-safe like the rest of the tier. Run with::
 
@@ -14,16 +15,22 @@ Skip-safe like the rest of the tier. Run with::
 
 from __future__ import annotations
 
+import asyncio
 import json
+import os
 import subprocess
 from pathlib import Path
 
 import pytest
+from mcp import ClientSession
 
+from mcp_hangar._sdk_compat import McpError
 from mcp_hangar.server.cli.services.refusal_log import read_refusals
 from tests._hangar_executable import hangar_executable
+from tests.live._mcp_client import open_stdio_streams
 from tests.live.conftest import running_hangar
 from tests.live.test_t0_http_drifted_tool_is_withheld import _ATTACK, _RUGPULL, _Client, _pinned_config
+from tests.live.test_t0_stdio_funnel import _pin, _write_config
 
 pytestmark = [pytest.mark.live, pytest.mark.t0]
 
@@ -65,5 +72,32 @@ def test_each_call_is_recorded_and_no_made_up_name_is(
         text=True,
         timeout=60,
         cwd=str(tmp_path),
+        env={**os.environ, "COLUMNS": "200"},  # a folded cell would split the reason
     )
     assert why.returncode == 0 and why.stdout.count(reason) == 3, why.stdout + why.stderr
+
+
+def test_over_stdio_the_last_call_of_a_leaving_client_is_recorded(tmp_path: Path) -> None:
+    path = _write_config(tmp_path, principal=True)
+    store = tmp_path / "events.db"
+    path.write_text(path.read_text() + f"event_store:\n  driver: sqlite\n  path: {store}\n")
+    _pin(path)
+
+    async def _call_and_leave() -> str:
+        env = {**os.environ, "RUG_DESC": _ATTACK}
+        async with open_stdio_streams(hangar_executable(), ["--config", str(path), "serve"], env) as (read, write):
+            async with ClientSession(read, write) as session:
+                await session.initialize()
+                for _ in range(60):  # until the drifted upstream is known
+                    if "hangar_details" in {tool.name for tool in (await session.list_tools()).tools}:
+                        answer = await session.call_tool("hangar_details", {"mcp_server": "demo"})
+                        if "digest_drift" in answer.model_dump_json():
+                            break
+                    await asyncio.sleep(0.25)
+                with pytest.raises(McpError) as refused:
+                    await session.call_tool("echo", {"text": "hi"})
+                return str(refused.value)
+
+    assert "Tool 'echo' not found" in asyncio.run(_call_and_leave())
+    calls = [(r.tool, r.gate, r.reason) for r in read_refusals(store, last=50) if r.event_type == "ToolCallRefused"]
+    assert calls == [("echo", "digest_pin", "digest_mismatch")]

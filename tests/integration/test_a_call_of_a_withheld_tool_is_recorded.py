@@ -125,6 +125,16 @@ def test_a_tool_no_gate_refuses_leaves_no_record(tmp_path: Path) -> None:
     assert refused == []
 
 
+def test_a_group_with_no_member_to_select_is_an_outage_and_not_a_refusal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with _served(tmp_path) as (door, refused):
+        monkeypatch.setattr(ftp, "_targets_of_a_call", lambda *_a: ())
+        assert door.error(TENANT_A, READ)["code"] == -32601
+        assert withheld_calls.flush()
+    assert refused == []
+
+
 def test_the_answer_does_not_wait_for_the_record(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A slow store would otherwise tell a withheld tool from a name that exists nowhere (#905)."""
     with _served(tmp_path) as (door, refused):

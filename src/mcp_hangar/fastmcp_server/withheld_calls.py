@@ -8,11 +8,12 @@ gate that hides the tool, in the executor's own words, and hands it here.
 * **Only a held name.** The caller chooses the name, so a record is written only
   for one the gateway already holds (`ToolProjectionRegistry.servers_naming`).
   Made-up names write nothing, however many there are.
-* **The caller learns nothing.** The answer is the ``-32601`` of a name that
-  exists nowhere (#905), and it does not wait for the event store, whose write
+* **The answer does not change.** It is the ``-32601`` of a name that exists
+  nowhere (#905), and it does not wait for the event store, whose write
   would time a withheld name apart from a made-up one: records are written on a
   thread of their own, `WRITE_DELAY_S` later, so the write does not compete with
-  the answer either. Only a caller that has filled the backlog waits for its own
+  the answer either. Finding the gate is on the request path, and takes a held
+  name about a tenth of a millisecond longer. Only a caller that has filled the backlog waits for its own
   write, which keeps the backlog bounded without losing a record.
 * **A stop writes what is left** (`flush`). A killed process loses the backlog.
 """

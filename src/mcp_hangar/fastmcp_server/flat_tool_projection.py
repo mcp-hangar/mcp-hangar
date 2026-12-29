@@ -272,7 +272,7 @@ def _governed_refusal(
 ) -> tuple[str, str | None] | None:
     """The gate and reason `is_governed_allowed` refuses *name* with, or None when it allows it."""
     targets = _targets_of_a_call(mcp_server, tenant_id, kind)
-    if not targets:  # a group with no member to select, as the executor refuses it
+    if not targets:  # a group with no member to select
         return "resolve_target", GATE_REASONS["NoAvailableMemberError"]
     caller = Caller(tenant_id=tenant_id or None)
     resolver, registry = get_tool_access_resolver(), get_tool_projection_registry()
@@ -309,16 +309,17 @@ def _withheld_definition(served: ToolProjection, tenant_id: str | None) -> tuple
     return None
 
 
-#: The gates that hide a tool here, in the order the executor runs them.
-_HIDING_GATES = ("resolve_target", "tool_access", "withdrawal", "definition", "digest_pin", "header_exposure")
+#: The gates that hide a tool here, in the order the executor runs them. Not
+#: ``resolve_target``: a group with no member to select is an outage, not a refusal.
+_HIDING_GATES = ("tool_access", "withdrawal", "definition", "digest_pin", "header_exposure")
 
 
 def _withholding_gate(name: str, tenant_id: str | None) -> tuple[str, str, str | None] | None:
     """``(server, gate, reason)`` of the gate that hides *name* from this caller, or None when none does (#2517).
 
     None for a name the gateway does not hold, and for one no gate refuses:
-    left out of ``tool_projection.flat``, dropped by a name collision, or the
-    gateway's own. The server is the id a call routes to, so a member of one
+    left out of ``tool_projection.flat``, dropped by a name collision, on a
+    group with no member to select, or the gateway's own. The server is the id a call routes to, so a member of one
     group reads as its group. When several servers hold *name*, the answer is
     the one that got furthest through the gates: the call it came closest to.
     """
@@ -333,7 +334,7 @@ def _withholding_gate(name: str, tenant_id: str | None) -> tuple[str, str, str |
             refusal = "definition", GATE_REASONS["ToolDefinitionInvalidError"]
         if refusal is None and (served := registry.resolve(mcp_server, name, tenant_id)) is not None:
             refusal = _withheld_definition(served, tenant_id)
-        if refusal is not None:
+        if refusal is not None and refusal[0] in _HIDING_GATES:
             found.append((group_of.get(mcp_server, mcp_server), *refusal))
     return max(found, key=lambda hidden: _HIDING_GATES.index(hidden[1]), default=None)
 
