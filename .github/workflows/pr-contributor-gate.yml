@@ -1,0 +1,53 @@
+# First-time contributors need a maintainer-triaged issue, and nobody outside
+# the maintainers changes governance paths. The logic is in
+# .github/scripts/pr_contributor_gate.mjs; contributor-gate-tests.yml tests it.
+name: pr-contributor-gate
+
+on:
+  # pull_request_target, not pull_request: a fork's pull request gets a
+  # read-only token, and its own copy of this file. Nothing here checks out or
+  # runs pull request code.
+  #
+  # GitHub blocks this event on public repositories by default. Without an
+  # Actions policy that allows it, the run ends in `startup_failure` and the
+  # check never reports, so allow the event before making the check required.
+  pull_request_target:
+    types: [opened, edited, reopened, synchronize]
+
+# By PR number: under this event `github.ref` can be the base branch, which
+# would make pull requests cancel each other.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions: {}
+
+jobs:
+  pr-contributor-gate:
+    name: pr-contributor-gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: write # comment on the pull request, close it if enabled
+      issues: read # state, labels and label events of the linked issue
+      contents: read # check out the gate script
+    env:
+      AUTO_CLOSE_UNVERIFIED: "false"
+      APPROVED_ISSUE_LABELS: "triaged,agent-friendly"
+      ALLOWED_BOTS: "dependabot[bot],mcp-hangar-release-bot[bot]"
+    steps:
+      # The default branch, not `github.base_ref`: a pull request may target an
+      # old branch whose gate is stale or missing, and the default branch is
+      # where this workflow file itself comes from. Never the PR head: that code
+      # would run with this job's write token.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+
+      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const { run } = await import(`${process.env.GITHUB_WORKSPACE}/.github/scripts/pr_contributor_gate.mjs`);
+            await run({ github, context, core, env: process.env });
