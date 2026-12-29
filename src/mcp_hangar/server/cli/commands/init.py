@@ -45,7 +45,7 @@ from ..services import (
     run_smoke_test,
 )
 from ..services.client_import import ImportReport, colliding_tools, import_client_servers
-from ..services.client_servers import ClientServers, read_client_servers
+from ..services.client_servers import ClientServers, LocalScope, read_client_servers, read_local_scope
 from ..services.init_manifest import restore
 from ..services.mcp_clients import McpClient, client_by_key, detect_clients, write_hangar_entry
 from ..services.pinning import Flagged, describe_cues, describe_withheld, screen_first_pins
@@ -334,6 +334,22 @@ def _read_existing_servers(clients: list[McpClient]) -> list[ClientServers]:
     return found
 
 
+def _say_local_scope(local: LocalScope) -> None:
+    """Name the servers `claude mcp add` keeps for this project alone (#2516), and how to bring one in."""
+    if not local.servers:
+        return
+    # Text from the user's file: no markup, and no wrap inside a command to copy.
+    console.print(
+        f"  [yellow]Not moved:[/yellow] {escape(', '.join(local.servers))} (Claude Code, only for "
+        f"{escape(local.project)})\n"
+        "  Claude Code still reaches these directly, not through Hangar. To move one behind Hangar:\n"
+        "    1. claude mcp add --scope user <name> ...   (the same command or URL; every project then has it)\n"
+        "    2. claude mcp remove <name> --scope local\n"
+        "    3. mcp-hangar init   (choose Merge when asked)",
+        soft_wrap=True,
+    )
+
+
 def _prompt_import_opt_out(found: list[ClientServers]) -> frozenset[tuple[str, str]]:
     """The servers the user leaves in their client: everything starts checked (#1770 decision 1)."""
     pairs = [(result.client.key, server.name, result.client.label) for result in found for server in result.servers]
@@ -601,6 +617,8 @@ def init_command(  # noqa: C901 -- baseline CC=49; split before extending
     # bundle is for a client with none.
     existing = _read_existing_servers(clients) if clients and not skip_clients else []
     has_own_servers = any(result.servers for result in existing)
+    local = LocalScope("") if skip_clients else read_local_scope()
+    _say_local_scope(local)
     import_skip: frozenset[tuple[str, str]] = frozenset()
     if has_own_servers and skip_test:
         console.print(
@@ -655,6 +673,9 @@ def init_command(  # noqa: C901 -- baseline CC=49; split before extending
 
     elif has_own_servers:
         console.print("  Your clients already have servers; they move behind Hangar instead of a default bundle")
+
+    elif local.servers:
+        console.print("  Claude Code already has servers for this project, so no default bundle is added")
 
     elif non_interactive:
         available, unavailable = filter_bundle_by_availability("starter", deps)
@@ -849,6 +870,9 @@ def init_command(  # noqa: C901 -- baseline CC=49; split before extending
         smoke_test_status=smoke_test_status,
         pinned_tools=pinned_tools,
     )
+    if local.servers:
+        console.print("\n[bold]Still outside Hangar:[/bold]")
+        _say_local_scope(local)
 
 
 __all__ = ["app", "init_command"]
