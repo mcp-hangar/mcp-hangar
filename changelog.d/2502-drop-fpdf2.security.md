@@ -1,0 +1,1 @@
+**deps:** `fpdf2` is no longer installed by the `full` extra or in the container image. Nothing in Hangar imports it, and it brought in `pillow`, whose current release is affected by CVE-2026-137940. The `full` extra still exists and is now empty.
