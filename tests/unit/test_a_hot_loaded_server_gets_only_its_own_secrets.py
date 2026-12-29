@@ -28,7 +28,7 @@ from mcp_hangar.application.commands.commands import LoadMcpServerCommand
 from mcp_hangar.application.commands.load_handlers import LoadMcpServerHandler, LoadResult
 from mcp_hangar.application.services.secrets_resolver import SecretsResolver
 from mcp_hangar.domain.exceptions import ConfigurationError, UnverifiedMcpServerError
-from mcp_hangar.domain.security.hot_load_trust import parse_hot_load_trust
+from mcp_hangar.domain.security.hot_load_trust import hot_load_trust
 from mcp_hangar.infrastructure.registry.client import RegistryClient
 from mcp_hangar.server.bootstrap import hot_loading
 from mcp_hangar.server.config import apply_configuration
@@ -492,10 +492,10 @@ class TestNamespacePrefixMatching:
         ],
     )
     @pytest.mark.parametrize("listed", ["io.github.acme/", "io.github.acme"])
-    def test_a_namespace_matches_whole_segments(self, listed: str, name: str, trusted: bool) -> None:
-        trust = parse_hot_load_trust({"trusted_namespaces": [listed]})
+    def test_a_namespace_matches_whole_segments(self, gateway: Gateway, listed: str, name: str, trusted: bool) -> None:
+        gateway.configure({"trusted_namespaces": [listed]})
 
-        assert trust.is_trusted(name) is trusted
+        assert hot_load_trust().is_trusted(name) is trusted
 
     @pytest.mark.parametrize("value", ["", "/", "*", "io.github.*/", " io.github.acme/", "io.github.acme//"])
     def test_a_prefix_that_would_trust_more_than_it_names_is_refused(self, gateway: Gateway, value: str) -> None:

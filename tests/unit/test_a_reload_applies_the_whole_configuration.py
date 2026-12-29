@@ -101,7 +101,7 @@ def _reset() -> None:
     reset_tool_access_resolver()
     reset_tool_projection_registry()
     clear_header_exposure_policies()
-    batch.configure_interceptors(None)
+    batch.configure_interceptors()
     flat_tool_projection.set_param_validation_required(False)
     rt.set_max_links_per_tenant(rt.DEFAULT_MAX_LINKS_PER_TENANT)
     reset_ui_resource_guard()
