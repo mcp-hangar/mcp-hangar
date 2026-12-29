@@ -1,1 +1,0 @@
-**core:** `mcp-hangar init` no longer exits with -6 and `Fatal Python error: _enter_buffered_busy` after it succeeded. It could happen when the process ended while a thread was still logging that a tested server had stopped. A process that closed stdio servers now waits up to 1.5 seconds, for all of them together, for those threads to finish
