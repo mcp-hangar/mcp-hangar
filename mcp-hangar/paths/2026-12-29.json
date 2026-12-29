@@ -1,0 +1,62 @@
+[
+  {
+    "count": 21,
+    "path": "/mcp-hangar/mcp-hangar/pulls",
+    "title": "/pulls",
+    "uniques": 2
+  },
+  {
+    "count": 20,
+    "path": "/mcp-hangar/mcp-hangar",
+    "title": "Overview",
+    "uniques": 13
+  },
+  {
+    "count": 2,
+    "path": "/mcp-hangar/mcp-hangar/issues/2475",
+    "title": "/issues/2475",
+    "uniques": 2
+  },
+  {
+    "count": 2,
+    "path": "/mcp-hangar/mcp-hangar/issues/307",
+    "title": "/issues/307",
+    "uniques": 2
+  },
+  {
+    "count": 2,
+    "path": "/mcp-hangar/mcp-hangar/actions",
+    "title": "/actions",
+    "uniques": 1
+  },
+  {
+    "count": 2,
+    "path": "/mcp-hangar/mcp-hangar/issues/1768",
+    "title": "/issues/1768",
+    "uniques": 1
+  },
+  {
+    "count": 2,
+    "path": "/mcp-hangar/mcp-hangar/pull/2419",
+    "title": "/pull/2419",
+    "uniques": 1
+  },
+  {
+    "count": 1,
+    "path": "/mcp-hangar/mcp-hangar/blob/2a9921faf7b22a90cd2ed9f0c49765f9f69841df/.github/workflows/release.yml",
+    "title": "/blob/2a9921faf7b22a90cd2ed9f0c49765f9f69841df/.github/workflows/release.yml",
+    "uniques": 1
+  },
+  {
+    "count": 1,
+    "path": "/mcp-hangar/mcp-hangar/blob/main/config.yaml.example",
+    "title": "/blob/main/config.yaml.example",
+    "uniques": 1
+  },
+  {
+    "count": 1,
+    "path": "/mcp-hangar/mcp-hangar/blob/refs/heads/release-please--branches--main--components--mcp-hangar/.github/PULL_REQUEST_TEMPLATE.md",
+    "title": "/blob/refs/heads/release-please--branches--main--components--mcp-hangar/.github/PULL_REQUEST_TEMPLATE.md",
+    "uniques": 1
+  }
+]

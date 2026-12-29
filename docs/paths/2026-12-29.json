@@ -1,0 +1,62 @@
+[
+  {
+    "count": 4,
+    "path": "/mcp-hangar/docs/blob/main/runbooks/RELEASE.md",
+    "title": "/blob/main/runbooks/RELEASE.md",
+    "uniques": 4
+  },
+  {
+    "count": 4,
+    "path": "/mcp-hangar/docs/blob/main/development/DOCS_VALIDATION.md",
+    "title": "/blob/main/development/DOCS_VALIDATION.md",
+    "uniques": 2
+  },
+  {
+    "count": 3,
+    "path": "/mcp-hangar/docs/blob/main/development/GIT_FLOW.md",
+    "title": "/blob/main/development/GIT_FLOW.md",
+    "uniques": 3
+  },
+  {
+    "count": 3,
+    "path": "/mcp-hangar/docs/actions",
+    "title": "/actions",
+    "uniques": 1
+  },
+  {
+    "count": 2,
+    "path": "/mcp-hangar/docs/blob/main/development/BRANCH_PROTECTION.md",
+    "title": "/blob/main/development/BRANCH_PROTECTION.md",
+    "uniques": 2
+  },
+  {
+    "count": 2,
+    "path": "/mcp-hangar/docs/blob/main/development/EPIC_PLAYBOOK.md",
+    "title": "/blob/main/development/EPIC_PLAYBOOK.md",
+    "uniques": 2
+  },
+  {
+    "count": 2,
+    "path": "/mcp-hangar/docs/blob/main/development/HOTFIX_RUNBOOK.md",
+    "title": "/blob/main/development/HOTFIX_RUNBOOK.md",
+    "uniques": 2
+  },
+  {
+    "count": 2,
+    "path": "/mcp-hangar/docs/blob/main/development/PROJECT_BOARD.md",
+    "title": "/blob/main/development/PROJECT_BOARD.md",
+    "uniques": 2
+  },
+  {
+    "count": 2,
+    "path": "/mcp-hangar/docs/blob/main/guides/OFFICIAL_SERVERS.md",
+    "title": "/blob/main/guides/OFFICIAL_SERVERS.md",
+    "uniques": 2
+  },
+  {
+    "count": 2,
+    "path": "/mcp-hangar/docs/blob/03b2f387e946063895f1e49b08a631ca71eb0e6a/adr/ADR-033-a-pin-tells-a-structural-change-from-a-description-change.md",
+    "title": "/blob/03b2f387e946063895f1e49b08a631ca71eb0e6a/adr/ADR-033-a-pin-tells-a-structural-change-from-a-description-change.md",
+    "uniques": 1
+  }
+]

@@ -1,0 +1,17 @@
+[
+  {
+    "count": 5,
+    "referrer": "Google",
+    "uniques": 5
+  },
+  {
+    "count": 1,
+    "referrer": "Bing",
+    "uniques": 1
+  },
+  {
+    "count": 1,
+    "referrer": "github.com",
+    "uniques": 1
+  }
+]
