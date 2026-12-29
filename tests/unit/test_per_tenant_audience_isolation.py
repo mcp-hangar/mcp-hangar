@@ -28,12 +28,13 @@ from __future__ import annotations
 
 import pytest
 
-from mcp_hangar.auth.config import OIDCAuthConfig, OIDCIssuerConfig, parse_auth_config
+from mcp_hangar.auth.config import OIDCAuthConfig, OIDCIssuerConfig
 from mcp_hangar.auth.infrastructure.jwt_authenticator import JWTAuthenticator, OIDCConfig
 from mcp_hangar.auth.infrastructure.middleware import AuthenticationMiddleware
 from mcp_hangar.domain.contracts.authentication import AuthRequest, ITokenValidator
 from mcp_hangar.domain.exceptions import InvalidCredentialsError
 from mcp_hangar.fastmcp_server.asgi import _principal_to_identity_context
+from tests._auth_config import read_auth_section
 
 # ---------------------------------------------------------------------------
 # Neutral placeholders.
@@ -202,7 +203,7 @@ def test_require_tenant_defaults_false() -> None:
 
 
 def test_parse_auth_config_reads_require_tenant() -> None:
-    cfg = parse_auth_config(
+    cfg = read_auth_section(
         {
             "oidc": {
                 "enabled": True,
@@ -219,7 +220,7 @@ def test_parse_auth_config_reads_require_tenant() -> None:
 
 
 def test_per_issuer_inherits_top_level_require_tenant() -> None:
-    cfg = parse_auth_config(
+    cfg = read_auth_section(
         {
             "oidc": {
                 "enabled": True,
