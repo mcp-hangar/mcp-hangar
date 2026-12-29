@@ -23,13 +23,13 @@ These used to start, with a warning or without a word:
   `auth.stdio`, `jwks_uri` and `client_id` may still be empty;
 - an entry of `role_assignments` without a principal or a role, or with a scope
   other than `global` or `tenant:<id>`. It was skipped;
-- an entry of `oidc.issuers` or `role_assignments` that is not a mapping. It was
-  skipped;
+- `oidc.issuers` or `role_assignments` that is not a list, or an entry in it that
+  is not a mapping. It was skipped;
 - `tenant_audiences` that is not a mapping, or an entry in it with an empty or
   non-text tenant or audience. It was dropped, which refused that tenant's
   tokens;
-- an `auth.stdio.principal` without an `id` or a `tenant_id`, or whose `roles` is
-  not a list of names. The block was ignored and the caller was anonymous, or
+- an `auth.stdio` without a `principal`, a principal without an `id` or a
+  `tenant_id`, or `roles` that is not a list of names. The block was ignored and the caller was anonymous, or
   the roles were dropped;
 - an unknown `storage.driver` while `auth.enabled` is false or
   `persistence.backend` is set. It was not read.
