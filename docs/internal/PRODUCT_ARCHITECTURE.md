@@ -16,10 +16,10 @@
 
 ### One-liner
 
-**MCP Hangar is the MCP gateway that pins every tool, holds risky calls for approval, and enforces egress policy.**
-(Decided 2026-11-08 in #1783, briefly reworded 2026-11-12 in #2240, and confirmed as "the MCP gateway that..." on
-2026-12-12 in #1783; short form: "MCP gateway with tool pinning and approvals". The candidates below are kept for
-history.)
+**MCP Hangar is the MCP gateway that refuses pinned tools when they change, holds the calls you choose for approval, and controls server egress on Kubernetes.**
+("The MCP gateway that..." was decided 2026-11-08 in #1783, briefly reworded 2026-11-12 in #2240 and confirmed
+2026-12-12 in #1783; the current wording was approved 2026-12-23, #2474. Short form: "MCP gateway with tool pinning and
+approvals". The candidates below are kept for history.)
 
 ### Positioning matrix
 
