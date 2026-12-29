@@ -1,5 +1,6 @@
 ## Why
-<!-- Required. 1-3 sentences on motivation. Link the issue: Closes #N or Refs #N -->
+<!-- Required. 1-3 sentences on motivation. Link the issue: Closes #N or Refs #N
+     First contribution? The issue must be triaged by a maintainer before you open the PR. -->
 
 ## How tested
 <!-- Required. Commands run, scenarios verified. "Manual smoke on X" is acceptable.

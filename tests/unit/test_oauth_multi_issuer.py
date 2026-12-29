@@ -28,7 +28,6 @@ from mcp_hangar.auth.config import (
     AuthConfig,
     OIDCAuthConfig,
     OIDCIssuerConfig,
-    parse_auth_config,
 )
 from mcp_hangar.auth.infrastructure.jwt_authenticator import (
     JWKSTokenValidator,
@@ -42,6 +41,7 @@ from mcp_hangar.domain.exceptions import (
     InvalidCredentialsError,
     TokenLifetimeExceededError,
 )
+from tests._auth_config import read_auth_section
 
 # ---------------------------------------------------------------------------
 # Neutral placeholders
@@ -163,7 +163,7 @@ class TestParseAuthConfigIssuers:
             },
         }
 
-        cfg = parse_auth_config(config_dict)
+        cfg = read_auth_section(config_dict)
 
         assert len(cfg.oidc.issuers) == 2
         assert all(isinstance(e, OIDCIssuerConfig) for e in cfg.oidc.issuers)
@@ -190,7 +190,7 @@ class TestParseAuthConfigIssuers:
             },
         }
 
-        cfg = parse_auth_config(config_dict)
+        cfg = read_auth_section(config_dict)
 
         inherited, overridden = cfg.oidc.issuers
         assert inherited.groups_claim == "teams"  # inherited from oidc.groups_claim

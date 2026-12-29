@@ -147,7 +147,7 @@ Read `https://github.com/mcp-hangar/docs/blob/main/development/GIT_FLOW.md` for 
 - **Issue first:** open or claim an `agent_task` issue before pushing the first commit. Link via `Closes #N` (or `Refs #N` for child PRs of an epic).
 - **Forbidden paths for agent-authored PRs** (must be human-authored -- see `.github/CODEOWNERS`):
   - `src/mcp_hangar/server/api/middleware*`
-  - `AGENTS.md`, `CLAUDE.md`, `.github/CODEOWNERS`, `.github/workflows/*`
+  - `AGENTS.md`, `CLAUDE.md`, `.github/CODEOWNERS`, `.github/workflows/*`, `.github/scripts/*`
   - `pyproject.toml` version field
   - ADRs in `mcp-hangar/docs` (`adr/`); agents may draft ADR content in issue comments per `docs/internal/ADR_AGENTS.md` but never author the PR
 - **CHANGELOG:** every non-trivial PR adds one new file `changelog.d/<id>-<slug>.<kind>.md` (`added`, `changed`, `deprecated`, `removed`, `fixed`, or `security`). Never edit `CHANGELOG.md` directly; it is assembled at release time. See `changelog.d/README.md`. Trivial = `chore(deps)`, `ci`, `style`, `test`, pure `docs`.

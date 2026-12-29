@@ -26,11 +26,12 @@ from __future__ import annotations
 import pytest
 import structlog
 
-from mcp_hangar.auth.config import OIDCAuthConfig, OIDCIssuerConfig, parse_auth_config
+from mcp_hangar.auth.config import OIDCAuthConfig, OIDCIssuerConfig
 from mcp_hangar.auth.infrastructure.jwt_authenticator import JWTAuthenticator, OIDCConfig
 from mcp_hangar.auth.infrastructure.middleware import AuthenticationMiddleware
 from mcp_hangar.domain.contracts.authentication import AuthRequest, ITokenValidator
-from mcp_hangar.domain.exceptions import InvalidCredentialsError
+from mcp_hangar.domain.exceptions import ConfigurationError, InvalidCredentialsError
+from tests._auth_config import read_auth_section
 
 # ---------------------------------------------------------------------------
 # Neutral placeholders.
@@ -261,7 +262,7 @@ def test_strict_flags_default_false() -> None:
 
 
 def test_parse_auth_config_reads_strict_tenant_audience() -> None:
-    cfg = parse_auth_config(
+    cfg = read_auth_section(
         {
             "oidc": {
                 "enabled": True,
@@ -280,24 +281,17 @@ def test_parse_auth_config_reads_strict_tenant_audience() -> None:
     assert resolved[0].tenant_audiences == TENANT_AUDIENCES
 
 
-def test_parse_auth_config_drops_malformed_tenant_audience_entries() -> None:
-    cfg = parse_auth_config(
-        {
-            "oidc": {
-                "enabled": True,
-                "issuer": ISSUER,
-                "strict_tenant_audience": True,
-                "tenant_audiences": {TENANT_A: RESOURCE_A, "": RESOURCE_B, TENANT_B: "", "bad": 123},
-            }
-        }
-    )
-    # Only the well-formed (non-empty str -> non-empty str) entry survives; a
-    # malformed map must never silently admit a tenant with an implicit audience.
-    assert cfg.oidc.tenant_audiences == {TENANT_A: RESOURCE_A}
+@pytest.mark.parametrize("entry", [{"": RESOURCE_B}, {TENANT_B: ""}, {"bad": 123}])
+def test_a_malformed_tenant_audience_entry_refuses(entry: dict) -> None:
+    """It used to be dropped, which refused that tenant's every token and said nothing (ADR-032 section 5)."""
+    oidc = {"enabled": True, "issuer": ISSUER, "tenant_audiences": {TENANT_A: RESOURCE_A, **entry}}
+
+    with pytest.raises(ConfigurationError, match=r"auth\.oidc\.tenant_audiences\."):
+        read_auth_section({"oidc": oidc})
 
 
 def test_per_issuer_inherits_top_level_strict_tenant_audience() -> None:
-    cfg = parse_auth_config(
+    cfg = read_auth_section(
         {
             "oidc": {
                 "enabled": True,

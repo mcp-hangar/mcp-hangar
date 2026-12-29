@@ -571,4 +571,4 @@ def test_every_example_loads_and_the_model_has_nothing_to_say(name: str, monkeyp
 
     assert [line for line in logs if line["log_level"] == "warning"] == []
     typed = {key: EXAMPLES[name][key] for key in HangarConfigModel.model_fields if key in EXAMPLES[name]}
-    assert typed_config(loaded).model_dump(exclude_none=True, exclude_defaults=True) == typed
+    assert typed_config(loaded).model_dump(mode="json", exclude_unset=True) == typed

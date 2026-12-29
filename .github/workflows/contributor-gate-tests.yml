@@ -1,0 +1,52 @@
+# Unit tests for .github/scripts, the code pr-contributor-gate.yml runs with a
+# write token. They live in their own workflow because that one runs under
+# pull_request_target and must never execute pull request code; this one runs
+# the pull request's version, so it gets a read-only token.
+#
+# Advisory: it is path-filtered, so it cannot be a required check without
+# hanging every pull request that touches none of these files.
+name: contributor-gate-tests
+
+on:
+  pull_request:
+    paths:
+      - '.github/scripts/**'
+      - '.github/workflows/pr-contributor-gate.yml'
+      - '.github/workflows/contributor-gate-tests.yml'
+      # The tests check the gate's labels against both.
+      - '.github/labels.yml'
+      - '.github/ISSUE_TEMPLATE/**'
+  push:
+    branches: [main]
+    paths:
+      - '.github/scripts/**'
+      - '.github/workflows/pr-contributor-gate.yml'
+      - '.github/workflows/contributor-gate-tests.yml'
+      - '.github/labels.yml'
+      - '.github/ISSUE_TEMPLATE/**'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions: {}
+
+jobs:
+  contributor-gate-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      # Node 24 is what actions/github-script runs the gate on.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: "24"
+
+      - name: Test the contributor gate
+        run: node --test .github/scripts/pr_contributor_gate.test.mjs

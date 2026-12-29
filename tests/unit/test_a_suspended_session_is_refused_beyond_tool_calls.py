@@ -26,7 +26,6 @@ from mcp_hangar._sdk_compat import McpError
 from mcp_hangar.application.event_handlers.session_suspension_projection import SessionSuspensionProjection
 from mcp_hangar.application.services.event_tailer import EventTailer
 from mcp_hangar.application.tasks.governed_task_store import GovernedTaskStore
-from mcp_hangar.auth.config import parse_auth_config
 from mcp_hangar.auth.infrastructure.jwt_authenticator import JWTAuthenticator, OIDCConfig, StaticSecretTokenValidator
 from mcp_hangar.context import identity_context_var
 from mcp_hangar.domain.contracts.authentication import AuthRequest
@@ -53,6 +52,7 @@ from mcp_hangar.server.session_guard import (
     SESSION_SUSPENDED_REASON,
 )
 from mcp_hangar.tasks_wire import EXTENSION_ID
+from tests._auth_config import read_auth_section
 
 _SUSPENDED = (SESSION_SUSPENDED_CODE, SESSION_SUSPENDED_MESSAGE, {"reason": SESSION_SUSPENDED_REASON})
 _SECRET = "a-test-only-hs256-secret-that-is-long-enough-for-pyjwt"
@@ -425,14 +425,14 @@ def _authenticate(config: OIDCConfig, claims: dict[str, Any], issuer_configs: di
 
 class TestTheSessionIdClaim:
     def test_the_default_is_sid_everywhere(self) -> None:
-        cfg = parse_auth_config({"enabled": True, "oidc": {"enabled": True, "issuer": _ISSUER_A, "audience": "x"}})
+        cfg = read_auth_section({"enabled": True, "oidc": {"enabled": True, "issuer": _ISSUER_A, "audience": "x"}})
 
         assert cfg.oidc.session_id_claim == "sid"
         assert [entry.session_id_claim for entry in cfg.oidc.resolved_issuers()] == ["sid"]
         assert OIDCConfig(issuer=_ISSUER_A, audience="x").session_id_claim == "sid"
 
     def test_a_top_level_claim_is_inherited_and_an_issuer_may_override_it(self) -> None:
-        cfg = parse_auth_config(
+        cfg = read_auth_section(
             {
                 "enabled": True,
                 "oidc": {
@@ -451,7 +451,7 @@ class TestTheSessionIdClaim:
         assert overridden.session_id_claim == "sess"
 
     def test_the_legacy_single_issuer_form_carries_it(self) -> None:
-        cfg = parse_auth_config(
+        cfg = read_auth_section(
             {"enabled": True, "oidc": {"enabled": True, "issuer": _ISSUER_A, "session_id_claim": "session_ref"}}
         )
 
@@ -460,7 +460,7 @@ class TestTheSessionIdClaim:
     def test_bootstrap_hands_each_issuer_its_claim(self) -> None:
         from mcp_hangar.auth.bootstrap import bootstrap_auth
 
-        cfg = parse_auth_config(
+        cfg = read_auth_section(
             {
                 "enabled": True,
                 "oidc": {
