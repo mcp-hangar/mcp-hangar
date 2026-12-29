@@ -37,5 +37,10 @@ These used to start, with a warning or without a word:
 A principal from a variable that may be empty, such as `${ADMIN_PRINCIPAL:-}`, is
 one of these. Leave the entry out where there is no principal.
 
+A number from `${VAR}` in `rate_limit` or in an issuer's
+`max_token_lifetime_seconds` now takes effect. It stayed text before, and failed
+when it was used: every token of that issuer got a 500, and so did a client
+address after a failed login. Check that the variable holds the limit you want.
+
 In Python, `parse_auth_config` takes the typed section, or `None` for no section,
 instead of a `dict`.
