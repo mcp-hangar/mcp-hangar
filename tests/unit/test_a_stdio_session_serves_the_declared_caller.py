@@ -22,9 +22,9 @@ fails differently:
 
 import pytest
 
-from mcp_hangar.auth.config import parse_auth_config
 from mcp_hangar.auth.stdio_principal import clear_stdio_principal, get_stdio_principal
 from mcp_hangar.context import get_identity_context, identity_context_var
+from mcp_hangar.domain.exceptions import ConfigurationError
 from mcp_hangar.domain.value_objects.identity import CallerIdentity, IdentityContext
 from mcp_hangar.server.bootstrap import _declare_stdio_principal
 from mcp_hangar.server.bootstrap.pinning import (
@@ -32,6 +32,7 @@ from mcp_hangar.server.bootstrap.pinning import (
     refuse_pins_that_no_caller_can_match,
 )
 from mcp_hangar.server.tools.tool_permissions import SELF_SCOPED_TOOLS, management_tools_for
+from tests._auth_config import read_auth_section
 
 DECLARED = {
     "auth": {
@@ -52,13 +53,13 @@ def _no_leaked_principal():
 
 class TestTheBlockIsParsed:
     def test_a_complete_block_becomes_a_principal_config(self):
-        stdio = parse_auth_config(DECLARED["auth"]).stdio
+        stdio = read_auth_section(DECLARED["auth"]).stdio
 
         assert stdio is not None
         assert (stdio.id, stdio.tenant_id, stdio.roles) == ("local-user", "local", ["viewer"])
 
     def test_roles_default_to_read_only_viewer(self):
-        stdio = parse_auth_config({"stdio": {"principal": {"id": "u", "tenant_id": "t"}}}).stdio
+        stdio = read_auth_section({"stdio": {"principal": {"id": "u", "tenant_id": "t"}}}).stdio
 
         assert stdio is not None
         assert stdio.roles == ["viewer"]
@@ -72,13 +73,14 @@ class TestTheBlockIsParsed:
         ],
         ids=["no_id", "no_tenant", "blank_id"],
     )
-    def test_a_half_written_principal_is_dropped_not_guessed(self, principal):
-        # An undeclared caller, not a partially declared one: admitting it with a
-        # default would hand a config typo an identity nobody wrote down.
-        assert parse_auth_config({"stdio": {"principal": principal}}).stdio is None
+    def test_a_half_written_principal_refuses_and_is_not_guessed(self, principal):
+        # Admitting it with a default would hand a config typo an identity nobody
+        # wrote down. It was dropped with a warning before ADR-032.
+        with pytest.raises(ConfigurationError, match=r"auth\.stdio\.principal\.(id|tenant_id): "):
+            read_auth_section({"stdio": {"principal": principal}})
 
     def test_no_block_leaves_no_principal(self):
-        assert parse_auth_config({"enabled": False}).stdio is None
+        assert read_auth_section({"enabled": False}).stdio is None
 
 
 class TestOnlyStdioReadsIt:

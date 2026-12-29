@@ -23,6 +23,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from mcp_hangar.server.config import typed_config
+
 
 class PinnedToolsNeedAnIdentityError(RuntimeError):
     """Per-tenant digest pins were declared where no caller can carry a tenant.
@@ -54,13 +56,10 @@ class PinnedToolsNeedAnIdentityError(RuntimeError):
 def _auth_is_enabled(config: dict[str, Any]) -> bool:
     """Whether the configuration turns authentication on.
 
-    Mirrors `parse_auth_config`, which defaults `enabled` to False: auth is
-    opt-in, so an absent block means anonymous callers and a `None` tenant.
+    Auth is opt-in, so an absent block means anonymous callers and a `None` tenant.
     """
-    auth = config.get("auth")
-    if not isinstance(auth, dict):
-        return False
-    return bool(auth.get("enabled", False))
+    auth = typed_config(config).auth
+    return auth is not None and auth.enabled
 
 
 def _per_tenant_pins(config: dict[str, Any]) -> list[tuple[str, str, str]]:

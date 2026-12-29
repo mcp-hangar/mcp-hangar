@@ -1,4 +1,7 @@
-"""The typed sections of the document. None is a key that is not set; its reader owns the default."""
+"""The typed sections of the document. None is a key that is not set; its reader owns the default.
+
+`auth` holds its defaults itself: there a null is refused, not a key that is not set.
+"""
 
 from __future__ import annotations
 
@@ -8,6 +11,7 @@ from typing import Annotated, Any
 from pydantic import AfterValidator, Field
 
 from ...response_limit import ENV_VAR, parse_max_response_bytes
+from .auth import AuthBlock
 from .base import ConfigModel, RefusingModel
 from .fields import FrozenMap, reads_as
 
@@ -87,6 +91,7 @@ class HttpConfig(ConfigModel):
 class HangarConfigModel(ConfigModel):
     """The document's typed sections."""
 
+    auth: AuthBlock | None = None
     execution: ExecutionConfig = ExecutionConfig()
     resource_links: Annotated[ResourceLinksConfig | None, reads_as(_ignored_unless_a_mapping)] = None
     http: HttpConfig | None = None

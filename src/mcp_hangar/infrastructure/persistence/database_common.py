@@ -9,7 +9,7 @@ import threading
 import time
 from collections.abc import Generator
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Final, Protocol
@@ -60,7 +60,7 @@ class PostgresConfig:
     port: int = 5432
     database: str = "mcp_hangar"
     user: str = "mcp_hangar"
-    password: str = ""
+    password: str = field(default="", repr=False)
     min_connections: int = 2
     max_connections: int = 10
 

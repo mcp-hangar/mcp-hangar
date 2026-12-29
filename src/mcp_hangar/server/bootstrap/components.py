@@ -18,7 +18,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, cast
 
+from ...domain.config_model import AuthBlock
 from ...logging_config import get_logger
+from ..config import typed_config
 from .composition import get_persistence_backend
 
 logger = get_logger(__name__)
@@ -44,7 +46,7 @@ def _fallback_bootstrap_auth(_config: Any = None, **_kwargs: Any) -> _FallbackNu
     return _FallbackNullAuthComponents()
 
 
-def _fallback_parse_auth_config(_raw: dict[str, Any] | None = None) -> None:
+def _fallback_parse_auth_config(_section: AuthBlock | None = None) -> None:
     """Return empty config when the auth module is not installed."""
     return None
 
@@ -56,7 +58,7 @@ class AuthCompatibilityExports:
     AuthComponents: type[Any]
     NullAuthComponents: type[Any]
     bootstrap_auth: Callable[..., Any]
-    parse_auth_config: Callable[[dict[str, Any] | None], Any]
+    parse_auth_config: Callable[[AuthBlock | None], Any]
     auth_available: bool
 
 
@@ -93,7 +95,7 @@ def get_auth_compat_exports() -> AuthCompatibilityExports:
         AuthComponents=cast(type[Any], auth_components),
         NullAuthComponents=cast(type[Any], null_auth_components),
         bootstrap_auth=cast(Callable[..., Any], bootstrap_auth),
-        parse_auth_config=cast(Callable[[dict[str, Any] | None], Any], parse_auth_config),
+        parse_auth_config=cast(Callable[[AuthBlock | None], Any], parse_auth_config),
         auth_available=True,
     )
 
@@ -195,7 +197,7 @@ def load_components(
         logger.info("optional_components_unavailable", reason="auth_module_not_installed")
         return ServerComponents(approval_service=approval_service)
 
-    auth_config = exports.parse_auth_config(config.get("auth"))
+    auth_config = exports.parse_auth_config(typed_config(config).auth)
     if auth_config is None or not getattr(auth_config, "enabled", False):
         return ServerComponents(approval_service=approval_service)
 
