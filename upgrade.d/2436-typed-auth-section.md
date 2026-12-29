@@ -16,7 +16,7 @@ These used to start, with a warning or without a word:
   number belongs, or a number out of range: a negative one, a port above 65535,
   or `0` for `rate_limit.window_seconds`, `storage.port`,
   `storage.max_connections` or `opa.timeout`. Write a plain number; one from
-  `${VAR}` is still read. To turn off the token lifetime limit write `0`, not a
+  `${VAR}` is still read, except in `opa.timeout`. To turn off the token lifetime limit write `0`, not a
   negative number. An invalid `oidc.max_token_lifetime_seconds` refuses even
   while `MCP_JWT_MAX_TOKEN_LIFETIME` overrides it;
 - a key with nothing after it. Delete the key to get its default. `auth`,
@@ -37,10 +37,15 @@ These used to start, with a warning or without a word:
 A principal from a variable that may be empty, such as `${ADMIN_PRINCIPAL:-}`, is
 one of these. Leave the entry out where there is no principal.
 
-A number from `${VAR}` in `rate_limit` or in an issuer's
-`max_token_lifetime_seconds` now takes effect. It stayed text before, and failed
-when it was used: every token of that issuer got a 500, and so did a client
-address after a failed login. Check that the variable holds the limit you want.
+A number from `${VAR}` in an issuer's `max_token_lifetime_seconds` used to refuse
+every token of that issuer. It now works as the limit, so tokens within it are
+accepted. One in `rate_limit` used to fail with an error after a failed login, and
+now works as the limit too. Check that the variable holds the limit you want.
+
+`auth.opa.timeout` from `${VAR}` refuses. It stayed text before, so every OPA
+evaluation failed and OPA denied everything. Read as a number, OPA would start to
+answer, and with `require_both: false` it could allow a caller RBAC refuses, with
+nobody having decided that. Check the policy, then write the number in the file.
 
 In Python, `parse_auth_config` takes the typed section, or `None` for no section,
 instead of a `dict`.

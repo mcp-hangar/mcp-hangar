@@ -130,7 +130,9 @@ class OpaBlock(RefusingModel):
     enabled: Boolean = False
     url: str = "http://localhost:8181"
     policy_path: str = "v1/data/mcp/authz/allow"
-    timeout: Annotated[float, Field(gt=0, allow_inf_nan=False), reads_as(float)] = 5.0
+    # No `reads_as`: 2.x left a `${VAR}` as text, on which every evaluation failed and denied.
+    # Read as a number, OPA would start to answer and could admit whom RBAC refuses.
+    timeout: Annotated[float, Field(gt=0, allow_inf_nan=False)] = 5.0
     require_both: Boolean = False
 
 

@@ -270,7 +270,6 @@ class TestAnInterpolatedValue:
             "rate_limit.max_attempts",
             "rate_limit.window_seconds",
             "rate_limit.lockout_seconds",
-            "opa.timeout",
             "oidc.max_token_lifetime_seconds",
             "oidc.issuers.0.max_token_lifetime_seconds",
         ],
@@ -287,11 +286,15 @@ class TestAnInterpolatedValue:
         with pytest.raises(ConfigurationError, match=re.escape(f"auth.{path}: ")):
             _file(tmp_path, {"auth": _with(path, "77")})
 
-    def test_the_leeway_never_took_one(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    @pytest.mark.parametrize("path", ["oidc.clock_skew_leeway_seconds", "opa.timeout"])
+    def test_one_that_never_worked_refuses(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, path: str) -> None:
+        """The leeway's reader refused text; on a text timeout OPA denied everything, and must not start to allow."""
         monkeypatch.setenv("N", "5")
 
-        with pytest.raises(ConfigurationError, match=r"auth\.oidc\.clock_skew_leeway_seconds: "):
-            _file(tmp_path, {"auth": _with("oidc.clock_skew_leeway_seconds", "${N}")})
+        for load in (_file, _config_dict, _reload):
+            with pytest.raises(ConfigurationError, match=re.escape(f"auth.{path}: ")):
+                load(tmp_path, {"auth": _with(path, "${N}")})
+        assert _check(tmp_path, {"auth": _with(path, "${N}")}).exit_code == 1
 
 
 class TestTheLifetimeFromTheEnvironment:
