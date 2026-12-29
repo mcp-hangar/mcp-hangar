@@ -6,6 +6,7 @@ section of the typed configuration model (`domain.config_model.auth`).
 
 import os
 from dataclasses import dataclass, field
+from typing import Any
 
 from mcp_hangar.domain.config_model.auth import AuthBlock, OidcBlock
 from mcp_hangar.domain.exceptions import ConfigurationError
@@ -358,16 +359,19 @@ def _max_token_lifetime(configured: int) -> int:
 
 
 def _parse_oidc(oidc: OidcBlock) -> OIDCAuthConfig:
-    top = dict(oidc) | {"max_token_lifetime_seconds": _max_token_lifetime(oidc.max_token_lifetime_seconds)}
+    top: dict[str, Any] = dict(oidc)
+    top["max_token_lifetime_seconds"] = _max_token_lifetime(oidc.max_token_lifetime_seconds)
     issuers = []
     for entry in oidc.issuers:
         # What an entry does not set it inherits; a null `jwks_uri` or `client_id` is set, to None.
-        settings = {
+        settings: dict[str, Any] = {
             name: getattr(entry, name) if name in entry.model_fields_set or name not in top else top[name]
             for name in type(entry).model_fields
         }
-        issuers.append(OIDCIssuerConfig(**settings | {"tenant_audiences": dict(settings["tenant_audiences"])}))
-    return OIDCAuthConfig(**top | {"tenant_audiences": dict(oidc.tenant_audiences), "issuers": issuers})
+        settings["tenant_audiences"] = dict(settings["tenant_audiences"])
+        issuers.append(OIDCIssuerConfig(**settings))
+    top.update(tenant_audiences=dict(oidc.tenant_audiences), issuers=issuers)
+    return OIDCAuthConfig(**top)
 
 
 def parse_auth_config(section: AuthBlock | None) -> AuthConfig:
@@ -381,11 +385,13 @@ def parse_auth_config(section: AuthBlock | None) -> AuthConfig:
     """
     if section is None:
         return AuthConfig()
+    storage: dict[str, Any] = dict(section.storage)
+    storage["password"] = section.storage.password.get_secret_value()
     principal = section.stdio.principal if section.stdio else None
     return AuthConfig(
         enabled=section.enabled,  # OPT-IN: default to disabled
         allow_anonymous=section.allow_anonymous,
-        storage=StorageConfig(**dict(section.storage) | {"password": section.storage.password.get_secret_value()}),
+        storage=StorageConfig(**storage),
         rate_limit=RateLimitConfig(**dict(section.rate_limit)),
         api_key=ApiKeyAuthConfig(**dict(section.api_key)),
         oidc=_parse_oidc(section.oidc),
