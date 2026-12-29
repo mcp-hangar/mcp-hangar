@@ -19,8 +19,8 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
 
 from mcp_hangar.auth.bootstrap import AuthComponents, bootstrap_auth
-from mcp_hangar.auth.config import parse_auth_config
 from mcp_hangar.auth.infrastructure.jwt_authenticator import JWTAuthenticator
+from tests._auth_config import read_auth_section
 
 from ._front_door_harness import TENANT_A, TENANT_B, FrontDoor, front_door, jsonrpc
 
@@ -55,7 +55,7 @@ def _auth(**bindings: list[str]) -> AuthComponents:
             entry["allowed_tenants"] = bindings[name]
         entries.append(entry)
     components = bootstrap_auth(
-        parse_auth_config(
+        read_auth_section(
             {
                 "enabled": True,
                 "api_key": {"enabled": False},

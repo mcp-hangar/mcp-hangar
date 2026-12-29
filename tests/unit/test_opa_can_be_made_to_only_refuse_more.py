@@ -13,10 +13,10 @@ import pytest
 from structlog.testing import capture_logs
 
 from mcp_hangar.auth.bootstrap import bootstrap_auth
-from mcp_hangar.auth.config import parse_auth_config
 from mcp_hangar.domain.contracts.authorization import AuthorizationRequest, AuthorizationResult
 from mcp_hangar.domain.exceptions import ConfigurationError
 from mcp_hangar.domain.value_objects import Principal, PrincipalId, PrincipalType
+from tests._auth_config import read_auth_section
 
 
 def _auth(require_both: object = None) -> dict:
@@ -32,7 +32,7 @@ def _role_less_request() -> AuthorizationRequest:
 
 
 def _verdict(require_both: object) -> AuthorizationResult:
-    components = bootstrap_auth(parse_auth_config(_auth(require_both)))
+    components = bootstrap_auth(read_auth_section(_auth(require_both)))
     with patch(
         "mcp_hangar.auth.infrastructure.opa_authorizer.OPAAuthorizer.authorize",
         return_value=AuthorizationResult.allow(reason="opa_allow"),
@@ -50,9 +50,9 @@ def test_require_both_keeps_the_rbac_deny() -> None:
 
 def test_the_default_is_announced_and_require_both_is_not() -> None:
     with capture_logs() as default_logs:
-        bootstrap_auth(parse_auth_config(_auth()))
+        bootstrap_auth(read_auth_section(_auth()))
     with capture_logs() as narrowing_logs:
-        bootstrap_auth(parse_auth_config(_auth(True)))
+        bootstrap_auth(read_auth_section(_auth(True)))
 
     assert [e for e in default_logs if e["event"] == "opa_may_widen_rbac" and e["log_level"] == "warning"]
     assert not [e for e in narrowing_logs if e["event"] == "opa_may_widen_rbac"]
@@ -61,4 +61,4 @@ def test_the_default_is_announced_and_require_both_is_not() -> None:
 @pytest.mark.parametrize("value", ["true", 1, "yes"])
 def test_a_value_that_is_not_a_boolean_refuses_the_configuration(value) -> None:
     with pytest.raises(ConfigurationError, match="require_both"):
-        parse_auth_config(_auth(value))
+        read_auth_section(_auth(value))

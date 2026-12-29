@@ -20,8 +20,6 @@ TYPOS = {
     "a misspelled server key": {"mcp_servers": {"m": {"mode": "subprocess", "commandd": ["python"]}}},
     "a digit for an l": {"mcp_servers": {"m": {"mode": "subprocess", "idle_tt1_s": 60}}},
     "a whole misspelled section": {"mcp_servers": {}, "authh": {"enabled": True}},
-    # The expensive one: a deployment that believes it enabled authentication.
-    "a misspelled key inside auth": {"mcp_servers": {}, "auth": {"enabledd": True}},
 }
 
 

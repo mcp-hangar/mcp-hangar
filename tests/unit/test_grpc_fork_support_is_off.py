@@ -40,6 +40,12 @@ from mcp_hangar.infrastructure.launchers.subprocess import SubprocessLauncher
 
 client = SubprocessLauncher().launch([sys.executable, sys.argv[2], sys.argv[3]])
 client.process.wait(timeout=30)
+# The reader thread logs the server's exit to stderr. It is a daemon, and one
+# frozen inside that write makes the interpreter abort when it flushes stderr
+# at shutdown, so it has to end first.
+client.close()
+client.reader_thread.join(timeout=10)
+assert not client.reader_thread.is_alive()
 print(json.dumps({"at_import": seen, "server": open(sys.argv[3]).read()}))
 """
 
