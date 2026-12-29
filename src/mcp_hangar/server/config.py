@@ -2711,16 +2711,14 @@ def _not_visible(scope_id: str, spec: dict[str, Any], names: frozenset[str]) -> 
 def _auth_section(full_config: dict[str, Any]) -> None:
     """Read `auth` as boot reads it, so a reload and `config check` refuse what boot refuses (#2394).
 
+    The model has checked the section; this is what its reader takes from the environment.
     Nothing here applies it: a reload does not change authentication.
     """
-    section = full_config.get("auth")
-    if not isinstance(section, dict):
-        return
     try:
         from ..auth.config import parse_auth_config
     except ImportError:  # no auth component, so boot does not read the section either
         return
-    parse_auth_config(section)
+    parse_auth_config(typed_config(full_config).auth)
 
 
 def check_process_config(full_config: dict[str, Any]) -> None:

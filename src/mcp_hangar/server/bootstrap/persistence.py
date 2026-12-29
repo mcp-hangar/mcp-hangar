@@ -36,7 +36,7 @@ from mcp_hangar.domain.exceptions import ConfigurationUnavailableError
 from mcp_hangar.infrastructure.launchers import LOCAL_MODES
 from mcp_hangar.infrastructure.persistence.registry import PersistenceBackend, create_backend
 from mcp_hangar.logging_config import get_logger
-from mcp_hangar.server.config import _defines_a_server, group_records
+from mcp_hangar.server.config import _defines_a_server, group_records, typed_config
 
 logger = get_logger(__name__)
 
@@ -74,34 +74,30 @@ _IMPLIED_BACKEND: dict[str, str] = {
     "postgres": "postgresql",
 }
 
-#: The per-subsystem keys that used to decide storage on their own, as paths
-#: into the configuration. One list, so adding a subsystem means one edit rather
-#: than remembering to update a check somewhere else.
-_LEGACY_DRIVER_PATHS: tuple[tuple[str, ...], ...] = (
-    ("auth", "storage", "driver"),
-    ("event_store", "driver"),
-)
 
+def _legacy_drivers(full_config: dict[str, Any]) -> dict[str, Any]:
+    """The per-subsystem keys that used to decide storage on their own, by path.
 
-def _read_path(config: dict[str, Any], path: tuple[str, ...]) -> Any:
-    current: Any = config
-    for key in path:
-        if not isinstance(current, dict):
-            return None
-        current = current.get(key)
-    return current
+    One list, so adding a subsystem means one edit rather than remembering to
+    update a check somewhere else.
+    """
+    auth = typed_config(full_config).auth
+    event_store = full_config.get("event_store")
+    return {
+        "auth.storage.driver": auth.storage.driver if auth else None,
+        "event_store.driver": event_store.get("driver") if isinstance(event_store, dict) else None,
+    }
 
 
 def _legacy_conflicts(backend: str, full_config: dict[str, Any]) -> list[tuple[str, str]]:
     """Legacy driver settings that name a different backend than the one selected."""
     conflicts: list[tuple[str, str]] = []
-    for path in _LEGACY_DRIVER_PATHS:
-        value = _read_path(full_config, path)
+    for path, value in _legacy_drivers(full_config).items():
         if not isinstance(value, str):
             continue
         implied = _IMPLIED_BACKEND.get(value.lower())
         if implied is not None and implied != backend:
-            conflicts.append((".".join(path), value))
+            conflicts.append((path, value))
     return conflicts
 
 

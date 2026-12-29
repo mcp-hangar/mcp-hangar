@@ -139,7 +139,7 @@ def bootstrap_admin_command(
     from mcp_hangar.auth.bootstrap import bootstrap_auth
     from mcp_hangar.auth.config import parse_auth_config
     from mcp_hangar.domain.contracts.authentication import IInitialAdminBootstrapStore
-    from mcp_hangar.server.config import load_config_from_file
+    from mcp_hangar.server.config import load_config_from_file, typed_config
 
     if not config.is_file():
         raise ConfigNotFoundError(str(config))
@@ -155,7 +155,7 @@ def bootstrap_admin_command(
             exit_code=1,
         ) from e
 
-    auth_config = parse_auth_config(full_config.get("auth"))
+    auth_config = parse_auth_config(typed_config(full_config).auth)
 
     persistence_backend = _durable_store_for(full_config, auth_config)
 
