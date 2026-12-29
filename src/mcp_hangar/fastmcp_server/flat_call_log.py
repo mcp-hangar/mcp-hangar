@@ -6,7 +6,7 @@ request id, had nothing server-side to be matched against: no tool, no caller,
 no verdict. A call that reaches the executor does publish ``BatchCallCompleted``
 (a ``domain_event`` line naming the tool), but that line carries no caller and no
 request id, and a call refused before the executor -- a ``-32601``, a suspended
-session, a refused header -- publishes nothing at all. Those are the denials, and
+session, a refused header -- published nothing at all. Those are the denials, and
 a deny that leaves no trace is the case this module exists for.
 
 So every call through the flat handler writes exactly one ``front_door_tool_call``
@@ -27,6 +27,8 @@ line, whatever happened to it. ``outcome`` is one of six values:
     ``-32601``. ``reason`` is ``not_projected`` when the name is an upstream tool
     this gateway holds but does not project to this caller -- the shape a policy
     deny takes on this surface (#905) -- and ``unknown`` when no upstream holds it.
+    When a gate is what hides the tool, the call also leaves a
+    ``ToolCallRefused`` naming that gate (#2517, `withheld_calls`).
 ``rejected``
     Any other JSON-RPC error the handler raised; ``header_mismatch`` for the
     ADR-025 refusal, ``jsonrpc_<code>`` otherwise.
@@ -59,7 +61,7 @@ outcome this line records the one the client got (#1404).
 
 The ``not_projected``/``unknown`` split exists only in the operator's log. The
 caller gets the same ``-32601`` either way, and telling the two apart does the
-same work in both cases, a set built from the whole catalogue.
+same work in both cases, a pass over the whole catalogue.
 
 INFO, the level a ``hangar_call`` call reaches the log at (``domain_event`` for
 ``BatchCallCompleted``).
@@ -176,8 +178,7 @@ def _outcome_of_result(result: Any, note: _CallNote) -> tuple[str, str | None]:
 
 
 def _why_not_found(name: str) -> str:
-    held = {projection.tool for projection in get_tool_projection_registry().all()}
-    return NOT_PROJECTED if name in held else UNKNOWN_NAME
+    return NOT_PROJECTED if get_tool_projection_registry().servers_naming(name) else UNKNOWN_NAME
 
 
 def _outcome_of_exception(exc: BaseException, name: str) -> tuple[str, str | None]:

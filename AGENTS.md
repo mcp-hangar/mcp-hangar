@@ -1,6 +1,6 @@
 # mcp-hangar -- Python Core Platform
 
-> The MCP gateway that pins every tool, holds risky calls for approval, and enforces egress policy. A DDD/CQRS core, published to PyPI as `mcp-hangar`.
+> The MCP gateway that refuses pinned tools when they change, holds the calls you choose for approval, and controls server egress on Kubernetes. A DDD/CQRS core, published to PyPI as `mcp-hangar`.
 
 ## Quick Reference
 
