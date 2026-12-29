@@ -398,16 +398,18 @@ def _undo_init(*, force: bool) -> None:
     if result is None:
         console.print("Nothing to undo: init has not changed a client config on this machine.")
         return
-    if result.refused:
-        console.print("[red]Not restored.[/red] These files changed since init wrote them:\n")
-        for changed in result.refused:
-            console.print(f"  {changed.path}: {changed.summary}")
-        console.print("\nNothing was changed. Run `mcp-hangar init --undo --force` to restore them anyway.")
-        raise typer.Exit(1)
     for path in result.restored:
         console.print(f"  [green]Restored:[/green] {path}")
     for path in result.removed:
         console.print(f"  [green]Removed:[/green] {path} (init created it)")
+    if result.refused:
+        for changed in result.refused:
+            console.print(f"  [red]Not restored:[/red] {escape(f'{changed.path}: {changed.summary}')}")
+        console.print(
+            "\nA file that was not restored was left as it is. `mcp-hangar init --undo --force` puts the whole "
+            "file back as it was before init, and drops everything written to it since."
+        )
+        raise typer.Exit(1)
 
 
 def _resolve_clients(
@@ -511,13 +513,15 @@ def init_command(  # noqa: C901 -- baseline CC=49; split before extending
         bool,
         typer.Option(
             "--undo",
-            help="Put every MCP client config back as it was before init first changed it, and stop. "
-            "Refuses if a file changed since init wrote it, unless --force.",
+            help="Put the server entries init changed back in every MCP client config, and stop. Keeps what the "
+            "client wrote since. Leaves a file where those entries were edited, unless --force.",
         ),
     ] = False,
     force: Annotated[
         bool,
-        typer.Option("--force", help="With --undo: restore even the files edited since init wrote them"),
+        typer.Option(
+            "--force", help="With --undo: put each whole file back as it was before init, dropping later changes"
+        ),
     ] = False,
 ):
     """Initialize MCP Hangar with interactive setup wizard.
