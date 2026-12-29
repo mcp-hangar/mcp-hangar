@@ -22,13 +22,14 @@ from mcp_hangar.application.read_models.tool_projection import (
     reset_tool_projection_registry,
 )
 from mcp_hangar.context import identity_context_var
+from mcp_hangar.domain.config_model import build_config_model
+from mcp_hangar.domain.config_model.sections import MAX_COUNT, MAX_RPS
 from mcp_hangar.domain.exceptions import ConfigurationError
 from mcp_hangar.domain.model.tool_catalog import ToolSchema
 from mcp_hangar.domain.services.tool_access_resolver import get_tool_access_resolver, reset_tool_access_resolver
 from mcp_hangar.domain.value_objects import ToolDigest
 from mcp_hangar.domain.value_objects.identity import CallerIdentity, IdentityContext
 from mcp_hangar.domain.value_objects.tool_access_policy import ToolAccessPolicy
-from mcp_hangar.server import config_schema
 from mcp_hangar.server.config import apply_process_config, check_process_config
 from mcp_hangar.server.config_serializer import serialize_execution_config
 from mcp_hangar.server.tools.batch import BatchExecutor, CallSpec, tenant_admission
@@ -38,8 +39,6 @@ from mcp_hangar.server.tools.batch.models import CallResult
 from mcp_hangar.server.tools.batch.tenant_admission import (
     CONCURRENCY,
     DEFAULT_BUDGET,
-    MAX_COUNT,
-    MAX_RPS,
     NO_BUDGET,
     NO_ENTRY,
     RATE,
@@ -50,7 +49,6 @@ from mcp_hangar.server.tools.batch.tenant_admission import (
     TenantLimits,
     configure_tenant_limits,
     get_tenant_admission,
-    parse_tenant_limits,
     reset_tenant_admission,
 )
 
@@ -88,6 +86,12 @@ def _reserved(admission: TenantAdmission, tenant: str | None) -> Reservation:
     return reserved
 
 
+def _applied(tenant_limits: Any) -> dict[str, TenantLimits]:
+    """The budgets in force once a configuration with *tenant_limits* is applied."""
+    apply_process_config({"execution": {"tenant_limits": tenant_limits}})
+    return get_tenant_admission().limits
+
+
 @pytest.fixture
 def budgets():
     """The process's budgets, forgotten afterwards with every call counted against them."""
@@ -95,26 +99,27 @@ def budgets():
     reset_tenant_admission()
 
 
+@pytest.mark.usefixtures("budgets")
 class TestTheConfigIsChecked:
     def test_each_entry_is_read(self) -> None:
-        parsed = parse_tenant_limits({A: _entry(2, 5, 3), DEFAULT_BUDGET: _entry(1, 0.5, 1)})
+        parsed = _applied({A: _entry(2, 5, 3), DEFAULT_BUDGET: _entry(1, 0.5, 1)})
 
         assert parsed == {A: TenantLimits(2, 5.0, 3), DEFAULT_BUDGET: TenantLimits(1, 0.5, 1)}
 
     @pytest.mark.parametrize("absent", [None, {}])
     def test_no_section_is_no_budget(self, absent: Any) -> None:
-        assert parse_tenant_limits(absent) == {}
+        assert _applied(absent) == {}
 
     @pytest.mark.parametrize(
         ("raw", "named"),
         [
-            ([A], "mapping of tenant id to budget"),
-            ({7: _entry()}, "quote a numeric id"),
+            ([A], "execution.tenant_limits: must be a mapping"),
+            ({7: _entry()}, "execution.tenant_limits.7: Input should be a valid string"),
             ({"": _entry()}, "non-empty string"),
             ({NO_ENTRY: _entry()}, "is reserved"),
             ({A: 3}, "must be a mapping"),
-            ({A: {**_entry(), "max_concurency": 1}}, "unknown ['max_concurency']"),
-            ({A: {"max_concurrency": 1, "rps": 1}}, "missing ['burst']"),
+            ({A: {**_entry(), "max_concurency": 1}}, "execution.tenant_limits.tenant:a.max_concurency: unknown key"),
+            ({A: {"max_concurrency": 1, "rps": 1}}, "execution.tenant_limits.tenant:a.burst: required key is missing"),
             ({A: _entry(max_concurrency=0)}, "max_concurrency"),
             ({A: _entry(max_concurrency=True)}, "max_concurrency"),
             ({A: _entry(max_concurrency=1.5)}, "max_concurrency"),
@@ -136,8 +141,8 @@ class TestTheConfigIsChecked:
         ],
     )
     def test_a_bad_entry_is_refused_and_named(self, raw: Any, named: str) -> None:
-        with pytest.raises(ValueError, match=re.escape(named)):
-            parse_tenant_limits(raw)
+        with pytest.raises(ConfigurationError, match=re.escape(named)):
+            _applied(raw)
 
     def test_the_process_check_refuses_it_before_anything_is_applied(self) -> None:
         with pytest.raises(ConfigurationError, match=r"execution\.tenant_limits"):
@@ -146,16 +151,16 @@ class TestTheConfigIsChecked:
     @pytest.mark.parametrize("key", ["max_concurrency", "burst", "rps"])
     def test_a_number_too_large_for_a_float_is_a_configuration_error(self, key: str) -> None:
         """Not an `OverflowError` from the check, and not one from every later call."""
-        with pytest.raises(ConfigurationError, match=rf"execution\.tenant_limits: .*{key}"):
+        with pytest.raises(ConfigurationError, match=rf"execution\.tenant_limits\..*\.{key}: "):
             check_process_config({"execution": {"tenant_limits": {A: {**_entry(), key: 10**400}}}})
 
     def test_the_largest_values_allowed_admit_a_call(self) -> None:
-        admission = TenantAdmission(parse_tenant_limits({A: _entry(MAX_COUNT, MAX_RPS, MAX_COUNT)}))
+        admission = TenantAdmission(_applied({A: _entry(MAX_COUNT, MAX_RPS, MAX_COUNT)}))
 
         _granted(admission, A).release()
 
     def test_the_schema_knows_the_key(self) -> None:
-        assert config_schema.validate_config({"execution": {"tenant_limits": {A: _entry()}}}) == []
+        assert build_config_model({"execution": {"tenant_limits": {A: _entry()}}}).problems == ()
 
 
 class TestTheBucket:
@@ -492,7 +497,8 @@ class TestTheProcessPath:
 
         exported = serialize_execution_config()["tenant_limits"]
 
-        assert parse_tenant_limits(exported) == get_tenant_admission().limits
+        in_force = get_tenant_admission().limits
+        assert _applied(exported) == in_force
 
 
 # --- where the executor takes it ------------------------------------------------

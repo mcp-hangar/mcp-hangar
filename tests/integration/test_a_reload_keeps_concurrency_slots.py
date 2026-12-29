@@ -254,20 +254,20 @@ class TestARefusedReloadChangesNoLimit:
         release.set()
 
     @pytest.mark.parametrize(
-        "config",
+        ("config", "named"),
         [
-            _config({"keep": _server(max_concurrency=2)}, global_limit=-1),
-            _config({"keep": _server(max_concurrency=-1)}),
+            (_config({"keep": _server(max_concurrency=2)}, global_limit=-1), r"execution\.max_concurrency: "),
+            (_config({"keep": _server(max_concurrency=-1)}), r"must be 0 \(no limit\) or more"),
         ],
         ids=["global", "server"],
     )
     def test_a_negative_limit_is_refused_before_anything_changes(
-        self, gateway: _Gateway, config: dict[str, Any]
+        self, gateway: _Gateway, config: dict[str, Any], named: str
     ) -> None:
         gateway.boot(BOOTED)
         running = get_runtime().repository.get("drop")
 
-        with pytest.raises(ConfigurationError, match="must be 0 \\(no limit\\) or more"):
+        with pytest.raises(ConfigurationError, match=named):
             gateway.reload(config)
 
         assert _limits() == {None: 10, "keep": 2, "change": 2, "drop": 2, "pool": 3}

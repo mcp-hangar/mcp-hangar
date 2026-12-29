@@ -302,21 +302,24 @@ class HangarConfig:
     def build(self) -> HangarConfigData:
         """Build and validate the configuration.
 
-        The configuration is checked against the gateway's config schema, so a
-        key the gateway does not read fails here rather than at boot.
+        The configuration is checked against the gateway's config schema and
+        model, so what the gateway would refuse or warn about fails here rather
+        than at boot.
 
         Returns:
             Immutable configuration data.
 
         Raises:
             ConfigurationError: If the configuration carries a key the gateway
-                does not read.
+                does not read, or a value its model rejects.
         """
+        from .domain.config_model import build_config_model
         from .server.config_schema import validate_config
 
-        problems = validate_config(self.to_dict())
+        document = self.to_dict()
+        problems = validate_config(document) + [str(problem) for problem in build_config_model(document).problems]
         if problems:
-            raise ConfigurationError("HangarConfig built keys the gateway does not read:\n  " + "\n  ".join(problems))
+            raise ConfigurationError("HangarConfig built what the gateway does not read:\n  " + "\n  ".join(problems))
         self._built = True
         return self._data
 
