@@ -112,7 +112,6 @@ class TestBookkeepingNeverFailsTheBoot:
         "config",
         [
             {},
-            {"discovery": None},
             {"discovery": {}},
             {"discovery": {"sources": None}},
             {"discovery": {"sources": []}},

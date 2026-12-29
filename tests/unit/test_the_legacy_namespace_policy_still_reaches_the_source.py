@@ -10,22 +10,23 @@ silently is the migration you must not do quietly -- a deployment that denied
 `kube-system` would start accepting it and nothing would say so. Which is the
 failure these tests exist to catch, and which nothing checked until now. The
 fields the policy used to be read from were deleted in #939 precisely because
-this path reads the raw config dict instead; that made the deletion safe and
+this path reads the config directly instead; that made the deletion safe and
 left this the only thing standing between an operator and a silent widening.
 """
 
 from structlog.testing import capture_logs
 
+from mcp_hangar.domain.config_model import DiscoverySecurityBlock
 from mcp_hangar.server.bootstrap.discovery import _migrate_namespace_policy
 
 DEPRECATION_EVENT = "discovery_namespace_policy_deprecated_location"
 
-LEGACY = {"security": {"allowed_namespaces": ["team-a"], "denied_namespaces": ["kube-system"]}}
+LEGACY = DiscoverySecurityBlock(allowed_namespaces=["team-a"], denied_namespaces=["kube-system"])
 
 
-def _migrate(source_type, source_config, discovery_config=LEGACY):
+def _migrate(source_type, source_config, security=LEGACY):
     with capture_logs() as logs:
-        migrated = _migrate_namespace_policy(source_type, source_config, discovery_config)
+        migrated = _migrate_namespace_policy(source_type, source_config, security)
     deprecations = [e for e in logs if e.get("event") == DEPRECATION_EVENT]
     return migrated, deprecations
 
@@ -69,7 +70,7 @@ class TestWhenThereIsNothingToMigrate:
         assert deprecations == []
 
     def test_an_absent_legacy_block_adds_nothing(self):
-        migrated, deprecations = _migrate("kubernetes", {"in_cluster": True}, discovery_config={})
+        migrated, deprecations = _migrate("kubernetes", {"in_cluster": True}, security=DiscoverySecurityBlock())
 
         assert migrated == {"in_cluster": True}
         assert deprecations == []
