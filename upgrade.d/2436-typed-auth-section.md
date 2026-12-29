@@ -1,0 +1,41 @@
+### the `auth` section refuses an unknown key or an invalid value
+
+`auth` decides who gets in, so a key or value in it that Hangar cannot read now
+refuses the configuration: the gateway does not start, a reload keeps what is
+running, and `mcp-hangar config check` exits 1. `HANGAR_CONFIG_STRICT` does not
+change that. Run `mcp-hangar config check` with the gateway's environment before
+you upgrade; it names every problem by its path.
+
+These used to start, with a warning or without a word:
+
+- an unknown key anywhere under `auth`, such as `auth.enabledd` or
+  `auth.oidc.issuers.0.audiance`. Correct or delete it;
+- a text setting that is not text, such as `storage.password: 12345` or
+  `oidc.client_id: 12345`. Put it in quotes;
+- a number in quotes, such as `storage.port: "5432"`, a fraction where a whole
+  number belongs, or a number out of range: a negative one, a port above 65535,
+  or `0` for `rate_limit.window_seconds`, `storage.port`,
+  `storage.max_connections` or `opa.timeout`. Write a plain number; one from
+  `${VAR}` is still read. To turn off the token lifetime limit write `0`, not a
+  negative number. An invalid `oidc.max_token_lifetime_seconds` refuses even
+  while `MCP_JWT_MAX_TOKEN_LIFETIME` overrides it;
+- a key with nothing after it. Delete the key to get its default. `auth`,
+  `auth.stdio`, `jwks_uri` and `client_id` may still be empty;
+- an entry of `role_assignments` without a principal or a role, or with a scope
+  other than `global` or `tenant:<id>`. It was skipped;
+- an entry of `oidc.issuers` or `role_assignments` that is not a mapping. It was
+  skipped;
+- `tenant_audiences` that is not a mapping, or an entry in it with an empty or
+  non-text tenant or audience. It was dropped, which refused that tenant's
+  tokens;
+- an `auth.stdio.principal` without an `id` or a `tenant_id`, or whose `roles` is
+  not a list of names. The block was ignored and the caller was anonymous, or
+  the roles were dropped;
+- an unknown `storage.driver` while `auth.enabled` is false or
+  `persistence.backend` is set. It was not read.
+
+A principal from a variable that may be empty, such as `${ADMIN_PRINCIPAL:-}`, is
+one of these. Leave the entry out where there is no principal.
+
+In Python, `parse_auth_config` takes the typed section, or `None` for no section,
+instead of a `dict`.

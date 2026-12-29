@@ -1,17 +1,14 @@
 """Authentication and Authorization configuration.
 
-Defines dataclasses for auth configuration and functions to load
-auth settings from YAML configuration files.
+Defines the dataclasses `bootstrap_auth` takes, and builds them from the `auth`
+section of the typed configuration model (`domain.config_model.auth`).
 """
 
 import os
 from dataclasses import dataclass, field
-from typing import Any
 
+from mcp_hangar.domain.config_model.auth import AuthBlock, OidcBlock
 from mcp_hangar.domain.exceptions import ConfigurationError
-from mcp_hangar.logging_config import get_logger
-
-logger = get_logger(__name__)
 
 
 @dataclass
@@ -273,7 +270,7 @@ class StorageConfig:
     port: int = 5432
     database: str = "mcp_hangar"
     user: str = "mcp_hangar"
-    password: str = ""
+    password: str = field(default="", repr=False)
     min_connections: int = 2
     max_connections: int = 10
 
@@ -349,274 +346,53 @@ class AuthConfig:
     stdio: StdioPrincipalConfig | None = None
 
 
-def _parse_tenant_audiences(raw: Any) -> dict[str, str]:
-    """Coerce a raw config value into a ``{tenant_id: audience}`` string map.
+def _max_token_lifetime(configured: int) -> int:
+    """``MCP_JWT_MAX_TOKEN_LIFETIME`` when it is set, else ``auth.oidc.max_token_lifetime_seconds``."""
+    raw = os.environ.get("MCP_JWT_MAX_TOKEN_LIFETIME")
+    if raw is None:
+        return configured
+    try:
+        return int(raw)
+    except ValueError:
+        raise ConfigurationError("MCP_JWT_MAX_TOKEN_LIFETIME must be a whole number of seconds") from None
 
-    Non-dict inputs yield an empty map. Only entries whose key and value are both
-    non-empty strings are kept -- a malformed mapping must never silently admit a
-    tenant with an implicit/empty expected audience (fail-closed by omission).
+
+def _parse_oidc(oidc: OidcBlock) -> OIDCAuthConfig:
+    top = dict(oidc) | {"max_token_lifetime_seconds": _max_token_lifetime(oidc.max_token_lifetime_seconds)}
+    issuers = []
+    for entry in oidc.issuers:
+        # What an entry does not set it inherits; a null `jwks_uri` or `client_id` is set, to None.
+        settings = {
+            name: getattr(entry, name) if name in entry.model_fields_set or name not in top else top[name]
+            for name in type(entry).model_fields
+        }
+        issuers.append(OIDCIssuerConfig(**settings | {"tenant_audiences": dict(settings["tenant_audiences"])}))
+    return OIDCAuthConfig(**top | {"tenant_audiences": dict(oidc.tenant_audiences), "issuers": issuers})
+
+
+def parse_auth_config(section: AuthBlock | None) -> AuthConfig:
+    """The auth configuration of a typed `auth` section, None when the document has none.
+
+    The model has checked every value (ADR-032). What is left to the reader is
+    what it takes from elsewhere: the environment, and an issuer's inheritance.
+
+    Raises:
+        ConfigurationError: If ``MCP_JWT_MAX_TOKEN_LIFETIME`` is not a whole number.
     """
-    if not isinstance(raw, dict):
-        return {}
-    result: dict[str, str] = {}
-    for key, value in raw.items():
-        if isinstance(key, str) and isinstance(value, str) and key.strip() and value.strip():
-            result[key] = value
-    return result
-
-
-def _parse_allowed_tenants(raw: Any, issuer: str) -> tuple[str, ...]:
-    """The tenants an issuer may assert, or a refusal naming the issuer.
-
-    A configured binding that cannot be read refuses the configuration rather
-    than being ignored: dropping it would let the issuer assert any tenant,
-    which is the opposite of what the operator asked for. A bare string is
-    refused rather than read as one tenant, and an empty list is refused because
-    it would reject every token the issuer signs.
-    """
-    where = f"oidc.issuers[{issuer!r}].allowed_tenants"
-    # Present but empty (YAML null, e.g. a template that rendered nothing) is
-    # refused too: read as absent it would leave the issuer unbound while the
-    # file looks bound.
-    if not isinstance(raw, list) or not raw:
-        raise ConfigurationError(f"{where} must be a non-empty list of tenant ids, got {raw!r}")
-    for entry in raw:
-        if not isinstance(entry, str) or not entry.strip():
-            raise ConfigurationError(f"{where} must hold only non-empty strings, got {entry!r}")
-    return tuple(raw)
-
-
-#: The most clock drift a token's exp/iat/nbf may be forgiven. Past five minutes the
-#: leeway stops absorbing drift and starts extending every token's lifetime.
-MAX_CLOCK_SKEW_LEEWAY_SECONDS = 300
-
-
-def _clock_skew_leeway(value: Any, where: str) -> int:
-    """The configured ``clock_skew_leeway_seconds``, or a refusal naming the key (#1654).
-
-    The key was never read, so a leeway an operator set to tighten token time
-    validation stayed at 60. A value that is not a whole number of seconds from
-    0 to :data:`MAX_CLOCK_SKEW_LEEWAY_SECONDS` refuses the configuration rather
-    than falling back to a default that is looser than what was asked for.
-    """
-    if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= MAX_CLOCK_SKEW_LEEWAY_SECONDS:
-        raise ConfigurationError(
-            f"{where}.clock_skew_leeway_seconds must be a whole number of seconds from 0 to "
-            f"{MAX_CLOCK_SKEW_LEEWAY_SECONDS}, got {value!r}"
-        )
-    return value
-
-
-def _boolean(raw: Any, where: str) -> bool:
-    """A boolean `auth` setting, refused unless a YAML boolean (#2081, #2394).
-
-    Read by truthiness, `"false"`, `"no"` and `"0"` turn a setting on. ADR-032
-    §3: in 2.x a value that is not a YAML boolean is refused, an interpolated
-    `${VAR}` included, since interpolation always yields a string.
-    """
-    if not isinstance(raw, bool):
-        raise ConfigurationError(f"{where} must be true or false (a YAML boolean, not a string), got {raw!r}")
-    return raw
-
-
-def parse_auth_config(config_dict: dict[str, Any] | None) -> AuthConfig:
-    """Parse auth configuration from dictionary.
-
-    Args:
-        config_dict: The 'auth' section of the configuration file.
-
-    Returns:
-        Parsed AuthConfig object with defaults for missing values.
-    """
-    if config_dict is None:
+    if section is None:
         return AuthConfig()
-
-    # Parse storage config
-    storage_dict = config_dict.get("storage", {})
-    storage_config = StorageConfig(
-        driver=storage_dict.get("driver", "memory"),
-        path=storage_dict.get("path", "data/auth.db"),
-        host=storage_dict.get("host", "localhost"),
-        port=storage_dict.get("port", 5432),
-        database=storage_dict.get("database", "mcp_hangar"),
-        user=storage_dict.get("user", "mcp_hangar"),
-        password=storage_dict.get("password", ""),
-        min_connections=storage_dict.get("min_connections", 2),
-        max_connections=storage_dict.get("max_connections", 10),
-    )
-
-    # Parse rate limit config
-    rate_limit_dict = config_dict.get("rate_limit", {})
-    rate_limit_config = RateLimitConfig(
-        enabled=_boolean(rate_limit_dict.get("enabled", True), "auth.rate_limit.enabled"),
-        max_attempts=rate_limit_dict.get("max_attempts", 10),
-        window_seconds=rate_limit_dict.get("window_seconds", 60),
-        lockout_seconds=rate_limit_dict.get("lockout_seconds", 300),
-    )
-
-    # Parse API key config
-    api_key_dict = config_dict.get("api_key", {})
-    api_key_config = ApiKeyAuthConfig(
-        enabled=_boolean(api_key_dict.get("enabled", True), "auth.api_key.enabled"),
-        header_name=api_key_dict.get("header_name", "X-API-Key"),
-    )
-
-    # Parse OIDC config
-    oidc_dict = config_dict.get("oidc", {})
-
-    # Get max_token_lifetime with env var override
-    default_lifetime = oidc_dict.get("max_token_lifetime_seconds", 3600)
-    max_token_lifetime_seconds = int(os.environ.get("MCP_JWT_MAX_TOKEN_LIFETIME", str(default_lifetime)))
-
-    # Top-level strict per-tenant audience map (RFC 8707). Coerce to a plain
-    # {str: str} dict; malformed entries are dropped rather than trusted.
-    top_tenant_audiences = _parse_tenant_audiences(oidc_dict.get("tenant_audiences", {}))
-    top_strict_tenant_audience = _boolean(
-        oidc_dict.get("strict_tenant_audience", False), "auth.oidc.strict_tenant_audience"
-    )
-    top_require_tenant = _boolean(oidc_dict.get("require_tenant", False), "auth.oidc.require_tenant")
-
-    # The tenant binding is per issuer. A list here would either bind nothing
-    # (copied to every issuer) or be ignored on the single-issuer form, so it
-    # refuses the configuration instead of failing open.
-    if "allowed_tenants" in oidc_dict:
-        raise ConfigurationError("oidc.allowed_tenants is per issuer: set it on each entry in oidc.issuers")
-
-    # Parse per-issuer trust entries. Omitted fields inherit the top-level
-    # oidc.* values so per-issuer claim mappings fall back to the globals.
-    clock_skew_leeway_seconds = _clock_skew_leeway(oidc_dict.get("clock_skew_leeway_seconds", 60), "oidc")
-    issuers: list[OIDCIssuerConfig] = []
-    for index, issuer_dict in enumerate(oidc_dict.get("issuers", [])):
-        if isinstance(issuer_dict, dict):
-            issuers.append(
-                OIDCIssuerConfig(
-                    issuer=issuer_dict.get("issuer", oidc_dict.get("issuer", "")),
-                    audience=issuer_dict.get("audience", oidc_dict.get("audience", "")),
-                    jwks_uri=issuer_dict.get("jwks_uri", oidc_dict.get("jwks_uri")),
-                    client_id=issuer_dict.get("client_id", oidc_dict.get("client_id")),
-                    subject_claim=issuer_dict.get("subject_claim", oidc_dict.get("subject_claim", "sub")),
-                    groups_claim=issuer_dict.get("groups_claim", oidc_dict.get("groups_claim", "groups")),
-                    tenant_claim=issuer_dict.get("tenant_claim", oidc_dict.get("tenant_claim", "tenant_id")),
-                    email_claim=issuer_dict.get("email_claim", oidc_dict.get("email_claim", "email")),
-                    session_id_claim=issuer_dict.get("session_id_claim", oidc_dict.get("session_id_claim", "sid")),
-                    max_token_lifetime_seconds=issuer_dict.get(
-                        "max_token_lifetime_seconds", max_token_lifetime_seconds
-                    ),
-                    clock_skew_leeway_seconds=(
-                        _clock_skew_leeway(issuer_dict["clock_skew_leeway_seconds"], "oidc.issuers")
-                        if "clock_skew_leeway_seconds" in issuer_dict
-                        else clock_skew_leeway_seconds
-                    ),
-                    require_tenant=_boolean(
-                        issuer_dict.get("require_tenant", top_require_tenant),
-                        f"auth.oidc.issuers[{index}].require_tenant",
-                    ),
-                    strict_tenant_audience=_boolean(
-                        issuer_dict.get("strict_tenant_audience", top_strict_tenant_audience),
-                        f"auth.oidc.issuers[{index}].strict_tenant_audience",
-                    ),
-                    tenant_audiences=(
-                        _parse_tenant_audiences(issuer_dict["tenant_audiences"])
-                        if "tenant_audiences" in issuer_dict
-                        else dict(top_tenant_audiences)
-                    ),
-                    allowed_tenants=(
-                        _parse_allowed_tenants(
-                            issuer_dict["allowed_tenants"], issuer_dict.get("issuer", oidc_dict.get("issuer", ""))
-                        )
-                        if "allowed_tenants" in issuer_dict
-                        else None
-                    ),
-                )
-            )
-
-    oidc_config = OIDCAuthConfig(
-        enabled=_boolean(oidc_dict.get("enabled", False), "auth.oidc.enabled"),
-        issuer=oidc_dict.get("issuer", ""),
-        audience=oidc_dict.get("audience", ""),
-        jwks_uri=oidc_dict.get("jwks_uri"),
-        client_id=oidc_dict.get("client_id"),
-        subject_claim=oidc_dict.get("subject_claim", "sub"),
-        groups_claim=oidc_dict.get("groups_claim", "groups"),
-        tenant_claim=oidc_dict.get("tenant_claim", "tenant_id"),
-        email_claim=oidc_dict.get("email_claim", "email"),
-        session_id_claim=oidc_dict.get("session_id_claim", "sid"),
-        max_token_lifetime_seconds=max_token_lifetime_seconds,
-        clock_skew_leeway_seconds=clock_skew_leeway_seconds,
-        resource_uri=oidc_dict.get("resource_uri", ""),
-        require_tenant=top_require_tenant,
-        strict_tenant_audience=top_strict_tenant_audience,
-        tenant_audiences=top_tenant_audiences,
-        issuers=issuers,
-    )
-
-    # Parse OPA config
-    opa_dict = config_dict.get("opa", {})
-    opa_config = OPAConfig(
-        enabled=_boolean(opa_dict.get("enabled", False), "auth.opa.enabled"),
-        url=opa_dict.get("url", "http://localhost:8181"),
-        policy_path=opa_dict.get("policy_path", "v1/data/mcp/authz/allow"),
-        timeout=opa_dict.get("timeout", 5.0),
-        require_both=_boolean(opa_dict.get("require_both", False), "auth.opa.require_both"),
-    )
-
-    # Parse role assignments
-    role_assignments: list[RoleAssignment] = []
-    for assignment_dict in config_dict.get("role_assignments", []):
-        if isinstance(assignment_dict, dict):
-            role_assignments.append(
-                RoleAssignment(
-                    principal=assignment_dict.get("principal", ""),
-                    role=assignment_dict.get("role", ""),
-                    scope=assignment_dict.get("scope", "global"),
-                )
-            )
-
+    principal = section.stdio.principal if section.stdio else None
     return AuthConfig(
-        enabled=_boolean(config_dict.get("enabled", False), "auth.enabled"),  # OPT-IN: default to disabled
-        allow_anonymous=_boolean(config_dict.get("allow_anonymous", False), "auth.allow_anonymous"),
-        storage=storage_config,
-        rate_limit=rate_limit_config,
-        api_key=api_key_config,
-        oidc=oidc_config,
-        opa=opa_config,
-        role_assignments=role_assignments,
-        stdio=_parse_stdio_principal(config_dict.get("stdio")),
+        enabled=section.enabled,  # OPT-IN: default to disabled
+        allow_anonymous=section.allow_anonymous,
+        storage=StorageConfig(**dict(section.storage) | {"password": section.storage.password.get_secret_value()}),
+        rate_limit=RateLimitConfig(**dict(section.rate_limit)),
+        api_key=ApiKeyAuthConfig(**dict(section.api_key)),
+        oidc=_parse_oidc(section.oidc),
+        opa=OPAConfig(**dict(section.opa)),
+        role_assignments=[RoleAssignment(**dict(assignment)) for assignment in section.role_assignments],
+        stdio=StdioPrincipalConfig(principal.id, principal.tenant_id, list(principal.roles)) if principal else None,
     )
-
-
-def _parse_stdio_principal(raw: Any) -> StdioPrincipalConfig | None:
-    """Parse `auth.stdio.principal` (ADR-026), or None when it is absent.
-
-    Fail-closed on a malformed block: a principal missing an id or a tenant is
-    not a partially-declared caller, it is an undeclared one, and admitting it
-    with a default id would hand a config typo an identity nobody wrote down.
-    Dropping it restores exactly the pre-ADR-026 behaviour -- an anonymous
-    caller and an empty front door -- which is loud enough to notice.
-    """
-    if not isinstance(raw, dict):
-        return None
-    principal = raw.get("principal")
-    if not isinstance(principal, dict):
-        logger.warning("stdio_principal_block_ignored", reason="no_principal_mapping")
-        return None
-
-    principal_id = principal.get("id")
-    tenant_id = principal.get("tenant_id")
-    if not isinstance(principal_id, str) or not principal_id.strip():
-        logger.warning("stdio_principal_block_ignored", reason="missing_id")
-        return None
-    if not isinstance(tenant_id, str) or not tenant_id.strip():
-        logger.warning("stdio_principal_block_ignored", reason="missing_tenant_id")
-        return None
-
-    raw_roles = principal.get("roles", ["viewer"])
-    if not isinstance(raw_roles, list):
-        logger.warning("stdio_principal_roles_ignored", reason="not_a_list")
-        raw_roles = []
-    roles = [r for r in raw_roles if isinstance(r, str) and r.strip()]
-
-    return StdioPrincipalConfig(id=principal_id, tenant_id=tenant_id, roles=roles)
 
 
 def get_default_auth_config() -> AuthConfig:
