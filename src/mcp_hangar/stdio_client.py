@@ -9,7 +9,9 @@ import subprocess
 import threading
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from queue import Empty, Full, Queue
 from typing import TYPE_CHECKING, Any
@@ -40,12 +42,43 @@ _EXIT_WAIT_S = 0.2
 #: them together. More than one needs to collect stderr and an exit code, and
 #: less than the grace a signalled gateway has to exit (`STDIO_EXIT_GRACE_S`).
 _READER_EXIT_S = 1.5
+#: How long a server has to exit once its input has ended, before SIGTERM (#2509).
+#: A server on the Python SDK takes about 0.12 s and a container up to 0.2 s.
+#: `close` runs under its server's lock, so one that ignores the end of its
+#: input holds that lock this much longer.
+_INPUT_END_WAIT_S = 0.5
+#: The same, for all the servers of a stopping gateway together: it stops them
+#: one after another. Servers stopped after it is spent get the end of their
+#: input and SIGTERM at once.
+_GATEWAY_INPUT_END_WAIT_S = 2.0
+#: How long a server has to exit after SIGTERM, before SIGKILL.
+_TERMINATE_WAIT_S = 5.0
 #: Upstream notifications waiting for their router at most.
 _NOTIFICATION_BACKLOG = 256
 #: The most of one line read at a time, so a line past the limit is noticed within one chunk of it.
 _READ_CHUNK = 64 * 1024
 #: How much of each end of a line past the limit is kept, to find the request it answers.
 _ID_WINDOW = 4096
+
+#: What is left of `_GATEWAY_INPUT_END_WAIT_S` in a gateway's stop; None outside one.
+_input_end_wait_left: ContextVar[list[float] | None] = ContextVar("input_end_wait_left", default=None)
+
+
+@contextmanager
+def shared_input_end_wait() -> Iterator[None]:
+    """Have every client closed in this block, on this thread, share one wait for servers to exit on their own.
+
+    A block inside another shares the outer one's.
+    """
+    if _input_end_wait_left.get() is not None:
+        yield
+        return
+    token = _input_end_wait_left.set([_GATEWAY_INPUT_END_WAIT_S])
+    try:
+        yield
+    finally:
+        _input_end_wait_left.reset(token)
+
 
 #: Readers whose client was closed, until they end. A dict for its atomic
 #: operations: `close` may run in a signal handler that interrupted another
@@ -197,6 +230,11 @@ class StdioClient:
         self.pending_lock = self._create_lock(popen.pid)
         self.reader_thread = threading.Thread(target=self._reader_loop, daemon=True)
         self.closed = False
+        #: Held for each write to stdin, so `close` can tell whether one is in progress.
+        self._stdin_lock = threading.Lock()
+        #: Set once `close` has ended the process; until then the reader goes on
+        #: reading, so what a stopping server still writes does not block it.
+        self._process_ended = False
         #: This server's own read limit, set by `McpServer`; None reads with the process default.
         self.max_response_bytes: int | None = None
         self._last_stderr: str | None = None
@@ -230,7 +268,7 @@ class StdioClient:
         # this thread reads stdout, so nothing is buffered in the wrapper.
         stdout = self.process.stdout
         stream = stdout.buffer if isinstance(stdout, io.TextIOWrapper) else stdout
-        while not self.closed:
+        while not self._process_ended:
             try:
                 line = _read_line(stream, self._read_limit)
                 if isinstance(line, _OversizedLine):
@@ -497,9 +535,7 @@ class StdioClient:
                     pid=self.process.pid,
                     alive=self.process.poll() is None,
                 )
-                assert self.process.stdin is not None
-                self.process.stdin.write(request_str)
-                self.process.stdin.flush()
+                self._write(request_str)
                 logger.debug("stdio_client_request_sent")
             except Exception as e:  # noqa: BLE001 -- infra-boundary: write failure wrapped as ClientError
                 logger.error("stdio_client_write_failed", error=str(e))
@@ -521,6 +557,13 @@ class StdioClient:
                 raise response  # ends the CLIENT span in ERROR, typed
             record_upstream_outcome(span, response)
             return response
+
+    def _write(self, message: str) -> None:
+        """Write one message to the server's stdin."""
+        with self._stdin_lock:
+            assert self.process.stdin is not None
+            self.process.stdin.write(message)
+            self.process.stdin.flush()
 
     def notify(self, method: str, params: dict[str, Any] | None = None) -> None:
         """Send a JSON-RPC notification: no id, no response, nothing to wait for.
@@ -553,9 +596,7 @@ class StdioClient:
             try:
                 message_str = json.dumps(message) + "\n"
                 prometheus_metrics.record_message_sent(self.mcp_server_id or "unknown", method, len(message_str))
-                assert self.process.stdin is not None
-                self.process.stdin.write(message_str)
-                self.process.stdin.flush()
+                self._write(message_str)
                 logger.debug("stdio_client_notification_sent", method=method)
             except Exception as e:  # noqa: BLE001 -- infra-boundary: write failure wrapped as ClientError
                 logger.error("stdio_client_notify_failed", method=method, error=str(e))
@@ -565,9 +606,46 @@ class StdioClient:
         """Check if the underlying process is still running."""
         return self.process.poll() is None
 
+    def _end_input(self, timeout: float) -> None:
+        """Close the server's stdin, unless a write to it is still in progress after *timeout*.
+
+        A write to a server that does not read blocks until the server is gone,
+        and closing the stream would wait for it. The writer may also be this
+        very thread, when a signal handler closes the client. Either way SIGTERM
+        ends the write. The descriptor is closed under the stream, not through
+        it: that would first flush what an interrupted write left behind, which
+        can block the same way.
+        """
+        stdin = self.process.stdin
+        if stdin is None or not self._stdin_lock.acquire(timeout=timeout):
+            return
+        try:
+            buffered = getattr(stdin, "buffer", stdin)
+            getattr(buffered, "raw", buffered).close()
+        except Exception as e:  # noqa: BLE001 -- fault-barrier: SIGTERM has to follow whatever this did
+            logger.debug("stdio_client_stdin_close_failed", error_type=type(e).__name__)
+        finally:
+            self._stdin_lock.release()
+
+    def _exits_on_end_of_input(self) -> bool:
+        """End the server's input and wait for it to exit, within what the wait allows."""
+        shared = _input_end_wait_left.get()
+        allowed = _INPUT_END_WAIT_S if shared is None else min(_INPUT_END_WAIT_S, max(0.0, shared[0]))
+        started = time.monotonic()
+        try:
+            self._end_input(allowed)
+            self.process.wait(timeout=max(0.0, allowed - (time.monotonic() - started)))
+            return True
+        except subprocess.TimeoutExpired:
+            return False
+        finally:
+            if shared is not None:
+                shared[0] -= time.monotonic() - started
+
     def close(self):
         """
-        Graceful shutdown: attempt RPC shutdown, then terminate process.
+        Stop the server as the MCP specification describes: end its input, wait
+        a moment for it to exit, then SIGTERM, then SIGKILL.
         Safe to call multiple times.
         """
         if self.closed:
@@ -576,24 +654,20 @@ class StdioClient:
         self.closed = True
         _remember_closed_reader(self.reader_thread)
 
-        # Try graceful shutdown via RPC
         try:
-            self.call("shutdown", {}, timeout=3.0)
-        except Exception as e:  # noqa: BLE001 -- fault-barrier: shutdown RPC failure is expected
-            logger.debug("stdio_client_shutdown_rpc_failed", error=str(e))
-
-        # Terminate process
-        try:
-            if self.process.poll() is None:
+            if not self._exits_on_end_of_input():
+                logger.debug("stdio_client_terminating_process", pid=self.process.pid)
                 self.process.terminate()
                 try:
-                    self.process.wait(timeout=5.0)
+                    self.process.wait(timeout=_TERMINATE_WAIT_S)
                 except subprocess.TimeoutExpired:
                     logger.warning("stdio_client_process_terminate_timeout")
                     self.process.kill()
                     self.process.wait()
         except Exception as e:  # noqa: BLE001 -- fault-barrier: cleanup must not crash close
             logger.error("stdio_client_cleanup_error", error=str(e))
+        finally:
+            self._process_ended = True
 
         # Clean up any remaining pending requests
         self._cleanup_pending("client_closed")
