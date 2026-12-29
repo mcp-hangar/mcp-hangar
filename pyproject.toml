@@ -158,9 +158,10 @@ postgres = [
 redis = [
     "redis>=5.0.0",
 ]
-full = [
-    "fpdf2>=2.8.8",  # security floor: CVE-2026-114609 (image dereference), CVE-2026-114610 (SVG <use> expansion)
-]
+# Empty on purpose. It held only fpdf2, which nothing in `src/` imports and which
+# brought in pillow and its advisories (#2502). The name stays so that an existing
+# `pip install mcp-hangar[full]` keeps resolving.
+full = []
 [project.scripts]
 mcp-hangar = "mcp_hangar.server.cli:cli_main"
 [project.urls]
