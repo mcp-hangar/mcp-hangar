@@ -199,7 +199,12 @@ class StdioClient:
     Handles message correlation, timeouts, and process lifecycle.
     """
 
-    def __init__(self, popen: subprocess.Popen, mcp_server_id: str | None = None):
+    def __init__(
+        self,
+        popen: subprocess.Popen,
+        mcp_server_id: str | None = None,
+        end_leftover: Callable[[], None] | None = None,
+    ):
         """
         Initialize client with a running subprocess.
 
@@ -207,7 +212,11 @@ class StdioClient:
             popen: subprocess.Popen instance with stdin/stdout pipes
             mcp_server_id: Upstream server ID, used to label transport metrics.
                 Falls back to "unknown" when unset.
+            end_leftover: Called by `close` when the process did not exit on its
+                own but by a signal, to end what it may have left running: a
+                container outlives a killed `docker run`.
         """
+        self._end_leftover = end_leftover
         self.process = popen
         self.mcp_server_id = mcp_server_id
         #: Whether this connection accepts the 2026-07-28 `_meta` envelope.
@@ -654,8 +663,10 @@ class StdioClient:
         self.closed = True
         _remember_closed_reader(self.reader_thread)
 
+        signalled = False
         try:
-            if not self._exits_on_end_of_input():
+            signalled = not self._exits_on_end_of_input()
+            if signalled:
                 logger.debug("stdio_client_terminating_process", pid=self.process.pid)
                 self.process.terminate()
                 try:
@@ -668,6 +679,9 @@ class StdioClient:
             logger.error("stdio_client_cleanup_error", error=str(e))
         finally:
             self._process_ended = True
+        # Also one that something else killed before this.
+        if self._end_leftover is not None and (signalled or (self.process.returncode or 0) < 0):
+            self._end_leftover()
 
         # Clean up any remaining pending requests
         self._cleanup_pending("client_closed")

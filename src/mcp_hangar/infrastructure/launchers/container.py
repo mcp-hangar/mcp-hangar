@@ -27,6 +27,7 @@ from mcp_hangar.logging_config import get_logger
 from mcp_hangar.stdio_client import StdioClient
 
 from .base import McpServerLauncher
+from .leftover import LaunchedContainer
 
 logger = get_logger(__name__)
 
@@ -506,6 +507,9 @@ class ContainerLauncher(McpServerLauncher):
         logger.info(f"Launching container [{self._runtime}]: {image}", argument_count=argument_count)
         logger.debug(f"Container full command: {_loggable(cmd)}")
 
+        env_for_runtime = operator_environ()  # podman can pass its own environment on (env_host)
+        container = LaunchedContainer(cmd[:2], cmd[2:], env_for_runtime, remove=True)
+
         try:
             inherit_stderr = os.getenv("MCP_CONTAINER_INHERIT_STDERR", "").strip().lower() in {
                 "1",
@@ -514,7 +518,7 @@ class ContainerLauncher(McpServerLauncher):
             }
 
             process = subprocess.Popen(
-                cmd,
+                container.command,
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=(
@@ -524,11 +528,11 @@ class ContainerLauncher(McpServerLauncher):
                 # MCP stdio is UTF-8; a locale codec ended capture on the first byte it rejected (#1688).
                 encoding="utf-8",
                 errors="replace",
-                env=operator_environ(),  # podman can pass its own environment on (env_host)
+                env=env_for_runtime,
                 bufsize=1,
                 shell=False,
             )
-            return StdioClient(process)
+            return StdioClient(process, end_leftover=container.end)
         except FileNotFoundError as e:
             raise McpServerStartError(
                 mcp_server_id="unknown",
