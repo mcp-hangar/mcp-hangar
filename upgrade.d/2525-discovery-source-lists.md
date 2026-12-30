@@ -7,9 +7,9 @@ strings. The gateway no longer starts with any other value in one of them, and
 namespace lists are also checked where they are still read from
 `discovery.security`, when there is a `kubernetes` source.
 
-A text used to be read character by character, and an empty text, a mapping or
-an entry that is empty or not a string was accepted too. With a number the
-gateway started without the source. Write a list, also for a single name:
+A text used to be read character by character. Any other value that is not such
+a list was accepted, or the gateway started without the source. Write a list,
+also for a single name:
 
 ```yaml
 discovery:
