@@ -36,8 +36,10 @@
 # Repo governance
 /.github/CODEOWNERS                                 @mapyr  # @mcp-hangar/maintainers
 /.github/workflows/                                 @mapyr  # @mcp-hangar/maintainers
+/.github/scripts/                                   @mapyr  # @mcp-hangar/maintainers
 /.github/labels.yml                                 @mapyr  # @mcp-hangar/maintainers
 /AGENTS.md                                          @mapyr  # @mcp-hangar/maintainers
+# CLAUDE.md is not tracked here, so it has no entry; the default rule covers it.
 
 # Licensing
 /LICENSE                                            @mapyr

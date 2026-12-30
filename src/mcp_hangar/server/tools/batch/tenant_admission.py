@@ -71,7 +71,7 @@ Reload
 
 Limits
     `max_concurrency` and `burst` are integers from 1 to `MAX_COUNT`, and `rps`
-    is a number above 0 and at most `MAX_RPS`. `"none"` is not a tenant id
+    is a number above 0 and at most `MAX_RPS` (`domain.config_model.sections`). `"none"` is not a tenant id
     here: it is the refusal metric's `budget` label for a caller that no entry
     applied to.
 
@@ -82,35 +82,21 @@ changes no answer, because a new budget is idle and full.
 
 from __future__ import annotations
 
-import math
 import threading
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from typing import Any, TypeGuard
+from typing import Any
+
+from ....domain.config_model.sections import NO_ENTRY
 
 #: The entry a tenant that is not listed is held to.
 DEFAULT_BUDGET = "*"
-
-#: The keys of a budget entry. All three are required.
-BUDGET_KEYS = frozenset({"max_concurrency", "rps", "burst"})
 
 #: Why a call was refused, as the refusal metric's `reason` label says it.
 NO_BUDGET = "no_budget"
 CONCURRENCY = "concurrency"
 RATE = "rate"
-
-#: The `budget` label of a refusal that no entry applied to. Refused as a
-#: tenant id, so the label cannot also name a tenant.
-NO_ENTRY = "none"
-
-#: The largest `max_concurrency` and `burst`. A number beyond any real limit
-#: is a typo, and one too large for a float would fail every call instead of
-#: the configuration.
-MAX_COUNT = 10**9
-
-#: The largest `rps`, for the same reason.
-MAX_RPS = 1_000_000
 
 #: How many budgets are kept before the idle, full ones are dropped.
 _PRUNE_AT = 1024
@@ -127,77 +113,6 @@ class TenantLimits:
     def as_config(self) -> dict[str, Any]:
         """The entry as `config.yaml` writes it."""
         return {"max_concurrency": self.max_concurrency, "rps": self.rps, "burst": self.burst}
-
-
-def parse_tenant_limits(raw: object) -> dict[str, TenantLimits]:
-    """Check `execution.tenant_limits`. Returns an empty dict when it is absent.
-
-    Stricter than the schema check, which stops at `execution`'s own keys: a
-    misspelt key in an entry would leave a tenant with a budget nobody meant.
-
-    Raises:
-        ValueError: Naming the entry and what is wrong with it.
-    """
-    if raw is None:
-        return {}
-    if not isinstance(raw, Mapping):
-        raise ValueError(f"must be a mapping of tenant id to budget, got {type(raw).__name__}")
-    return {_tenant_id(tenant): _limits(tenant, values) for tenant, values in raw.items()}
-
-
-def _tenant_id(tenant: object) -> str:
-    if not isinstance(tenant, str) or not tenant:
-        raise ValueError(f"tenant id {_shown(tenant)} must be a non-empty string (quote a numeric id in YAML)")
-    if tenant == NO_ENTRY:
-        raise ValueError(
-            f"tenant id {NO_ENTRY!r} is reserved: it is the refusal metric's label for a caller no entry applied to"
-        )
-    return tenant
-
-
-def _limits(tenant: object, values: object) -> TenantLimits:
-    where = f"entry {_shown(tenant)}"
-    if not isinstance(values, Mapping):
-        raise ValueError(f"{where} must be a mapping with the keys {sorted(BUDGET_KEYS)}")
-    unknown = sorted(str(key) for key in values if key not in BUDGET_KEYS)
-    missing = sorted(BUDGET_KEYS - set(values))
-    if unknown or missing:
-        raise ValueError(
-            f"{where} must have exactly the keys {sorted(BUDGET_KEYS)}: unknown {unknown}, missing {missing}"
-        )
-    concurrency, rps, burst = values["max_concurrency"], values["rps"], values["burst"]
-    if not _count(concurrency):
-        raise ValueError(
-            f"{where}: max_concurrency must be an integer from 1 to {MAX_COUNT}, got {_shown(concurrency)}"
-        )
-    if not _count(burst):
-        raise ValueError(f"{where}: burst must be an integer from 1 to {MAX_COUNT}, got {_shown(burst)}")
-    rate = _rate(rps)
-    if rate is None:
-        raise ValueError(f"{where}: rps must be a number above 0 and at most {MAX_RPS}, got {_shown(rps)}")
-    return TenantLimits(max_concurrency=concurrency, rps=rate, burst=burst)
-
-
-def _count(value: object) -> TypeGuard[int]:
-    """An int from 1 to `MAX_COUNT`. A bool is an int to Python, and is not one here."""
-    return isinstance(value, int) and not isinstance(value, bool) and 1 <= value <= MAX_COUNT
-
-
-def _rate(value: object) -> float | None:
-    """*value* as a rate, or None when it is not a number above 0 and at most `MAX_RPS`."""
-    if isinstance(value, bool) or not isinstance(value, int | float):
-        return None
-    try:
-        rate = float(value)
-    except OverflowError:  # an int too large for a float
-        return None
-    return rate if math.isfinite(rate) and 0 < rate <= MAX_RPS else None
-
-
-def _shown(value: object) -> str:
-    """*value* for an error message, cut short: a 400-digit number is not worth printing."""
-    text = repr(value)
-    return text if len(text) <= 40 else f"{text[:37]}..."
 
 
 class _Slots:

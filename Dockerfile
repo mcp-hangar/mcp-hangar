@@ -2,7 +2,7 @@
 #   docker build -t mcp-hangar .
 
 # Stage 1: Build the Python wheel
-FROM python:3.15-slim@sha256:b70a7fb3e60ceaf202ec9643be7d05cfddd334840ec58c54cda64242d743e41d AS py-builder
+FROM python:3.15-slim@sha256:0f67aa500f18586fe4e9bb124c4431661e28e5254fddab76027fc8b8fc751b8a AS py-builder
 WORKDIR /app
 RUN pip install --no-cache-dir hatch
 COPY pyproject.toml README.md ./
@@ -10,7 +10,7 @@ COPY src/mcp_hangar ./src/mcp_hangar
 RUN hatch build
 
 # Stage 2: Final runtime image
-FROM python:3.15-slim@sha256:b70a7fb3e60ceaf202ec9643be7d05cfddd334840ec58c54cda64242d743e41d
+FROM python:3.15-slim@sha256:0f67aa500f18586fe4e9bb124c4431661e28e5254fddab76027fc8b8fc751b8a
 WORKDIR /app
 RUN useradd --create-home --shell /bin/bash hangar
 RUN mkdir -p /app/data && chown hangar:hangar /app/data
@@ -33,7 +33,7 @@ COPY --from=py-builder /app/dist/*.whl /tmp/
 RUN pip install --no-cache-dir --upgrade pip setuptools wheel && \
     # [redis]: the truncation continuation cache on N>1 replicas needs a shared
     # store, and the image is the HA artefact -- same class as [postgres] (#1008).
-    pip install --no-cache-dir "$(ls /tmp/*.whl)[kubernetes,postgres,redis]" opentelemetry-api opentelemetry-sdk opentelemetry-exporter-otlp fpdf2 && \
+    pip install --no-cache-dir "$(ls /tmp/*.whl)[kubernetes,postgres,redis]" opentelemetry-api opentelemetry-sdk opentelemetry-exporter-otlp && \
     rm /tmp/*.whl
 
 USER hangar

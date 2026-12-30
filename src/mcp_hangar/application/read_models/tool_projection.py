@@ -379,6 +379,20 @@ class ToolProjectionRegistry(IWithdrawalOverlay):
         with self._lock:
             return self._invalid.get((mcp_server, tool))
 
+    def servers_naming(self, tool: str) -> list[str]:
+        """Every id this gateway holds *tool* under: discovered, served with a broken definition, or withdrawn (#2517).
+
+        Names an upstream listed or an operator wrote, never one a caller made
+        up. It does not ask `withdrawal_status`, which calls any name withdrawn on
+        a server that withholds what its pins do not admit (#2033). The work is
+        the same whether *tool* is held or not.
+        """
+        with self._lock:
+            keys = [*self._projections, *self._invalid]
+            for overlay in (self._config_withdrawals, self._runtime_withdrawals):
+                keys += [(server, name) for server, kind, name in overlay if kind == "tool"]
+        return list(dict.fromkeys(server for server, name in keys if name == tool))
+
     def forget_server(self, mcp_server: str) -> bool:
         """Drop *mcp_server*'s projections, because it left the fleet (#2088).
 

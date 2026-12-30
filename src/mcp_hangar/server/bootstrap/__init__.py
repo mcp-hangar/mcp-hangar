@@ -45,7 +45,7 @@ from ...gc import BackgroundWorker
 from ...infrastructure.saga_manager import SagaManager, get_saga_manager
 from ...logging_config import get_logger
 from ...protocol import HANGAR_SERVER_NAME
-from ..config import apply_configuration, load_config, load_configuration, restore_stored_groups
+from ..config import apply_configuration, load_config, load_configuration, restore_stored_groups, typed_config
 from ..context import get_context, init_context
 from ..state import GROUPS, get_runtime
 from .components import ServerComponents, get_auth_compat_exports, load_components
@@ -178,6 +178,12 @@ class ApplicationContext:
         from ..tools.batch.executor import release_idle_lone_call_threads
 
         release_idle_lone_call_threads()
+
+        # The refused calls still waiting to be recorded, while the event store
+        # and the audit export can take them (#2517).
+        from ...fastmcp_server import withheld_calls
+
+        withheld_calls.flush()
 
         # Shutdown observability (tracing, audit export)
         shutdown_observability()
@@ -367,7 +373,7 @@ def _warn_if_the_declared_roles_bind_nothing(full_config: dict[str, Any], princi
 
     tool_access = full_config.get("tool_access")
     mode = tool_access.get("mode", "egress") if isinstance(tool_access, dict) else "egress"
-    if parse_auth_config(full_config.get("auth")).enabled or mode == "front_door":
+    if parse_auth_config(typed_config(full_config).auth).enabled or mode == "front_door":
         return
     logger.warning(
         "stdio_principal_roles_not_enforced",
@@ -391,7 +397,7 @@ def declared_stdio_principal(full_config: dict[str, Any]) -> Any:
     from mcp_hangar.auth.config import parse_auth_config
     from mcp_hangar.domain.value_objects import Principal, PrincipalId, PrincipalType
 
-    declared = parse_auth_config(full_config.get("auth")).stdio
+    declared = parse_auth_config(typed_config(full_config).auth).stdio
     if declared is None:
         return None
     return Principal(

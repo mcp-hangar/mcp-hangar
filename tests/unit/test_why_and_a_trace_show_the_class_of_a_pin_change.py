@@ -15,6 +15,7 @@ from mcp_hangar.domain.services.digest_validator import DigestValidator
 from mcp_hangar.domain.value_objects.tool_digest import DigestEnforcement, DigestPolicy, DigestUnknownPolicy, ToolDigest
 from mcp_hangar.infrastructure.persistence.sqlite_event_store import SQLiteEventStore
 from mcp_hangar.observability import tracing
+from mcp_hangar.pin_recheck import RECHECK_CORRELATION_ID
 from mcp_hangar.server import config as config_module
 from mcp_hangar.server.cli.main import app
 from mcp_hangar.server.cli.services.refusal_log import read_refusals
@@ -136,3 +137,10 @@ def test_a_reload_that_moves_a_server_and_its_pins_reports_no_change() -> None:
         tool_projection.reset_tool_projection_registry()
 
     assert seen == [("remote:http://host.example:2",) * 2]
+
+
+def test_the_change_found_by_a_check_is_told_from_a_refused_call(tmp_path: Path) -> None:
+    """The row written when the tool was withheld says no call made it (#2517)."""
+    found = _event({"class": "description_cue", "reason": "new_cue"})
+    found.correlation_id = RECHECK_CORRELATION_ID
+    assert _reason(tmp_path, found).endswith("refused; when the change was found, not a call")

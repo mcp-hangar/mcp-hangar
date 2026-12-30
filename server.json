@@ -2,18 +2,18 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.mcp-hangar/hangar",
   "title": "MCP Hangar",
-  "description": "The MCP gateway that pins every tool, holds risky calls for approval, and enforces egress policy.",
+  "description": "MCP gateway with tool pinning and approvals",
   "websiteUrl": "https://mcp-hangar.io",
   "repository": {
     "url": "https://github.com/mcp-hangar/mcp-hangar",
     "source": "github"
   },
-  "version": "2.43.0",
+  "version": "2.44.0",
   "packages": [
     {
       "registryType": "pypi",
       "identifier": "mcp-hangar",
-      "version": "2.43.0",
+      "version": "2.44.0",
       "runtimeHint": "uvx",
       "transport": {
         "type": "stdio"
