@@ -309,7 +309,7 @@ def _show_completion_summary(
         console.print("  2. Run [bold]mcp-hangar serve[/bold] to test manually")
         console.print("  3. [bold]Restart your MCP client[/bold] when ready")
     elif skipped:
-        console.print("  1. Run [bold]mcp-hangar pin --write[/bold] to pin what your servers serve")
+        console.print("  1. Run [bold]mcp-hangar pin --check[/bold] to review tool changes")
         console.print("  2. [bold]Restart your MCP client[/bold] to activate the new configuration")
         console.print("  3. Run [bold]mcp-hangar status[/bold] to verify the servers are healthy")
     else:
@@ -477,7 +477,7 @@ def init_command(  # noqa: C901 -- baseline CC=49; split before extending
     ctx: typer.Context,
     non_interactive: Annotated[
         bool,
-        typer.Option("--non-interactive", "-y", help="Run without prompts, using defaults"),
+        typer.Option("--non-interactive", "-y", help="Run without prompts, merging into an existing configuration"),
     ] = False,
     bundle: Annotated[
         str | None,
@@ -523,7 +523,7 @@ def init_command(  # noqa: C901 -- baseline CC=49; split before extending
     ] = False,
     reset: Annotated[
         bool,
-        typer.Option("--reset", help="Reset existing configuration"),
+        typer.Option("--reset", help="Replace the existing Hangar configuration without backing it up"),
     ] = False,
     undo: Annotated[
         bool,
@@ -570,6 +570,19 @@ def init_command(  # noqa: C901 -- baseline CC=49; split before extending
     # written into the client's config, and the client starts Hangar elsewhere.
     effective_config_path = resolve_config_path(config_path, global_opts.config).path.absolute()
     config_mgr = ConfigFileManager(effective_config_path)
+
+    current: dict = {}
+    if config_mgr.exists() and not reset:
+        try:
+            current = config_mgr.load()
+        except yaml.YAMLError as exc:
+            raise CLIError(
+                message="Invalid YAML in the Hangar config. Fix it or use --reset to replace it without a backup."
+            ) from exc
+        if not isinstance(current, dict) or not isinstance(current.get("mcp_servers", {}), dict):
+            raise CLIError(
+                message="Expected mappings for config and mcp_servers. --reset replaces the file without a backup."
+            )
 
     # Step 1: Detect available runtimes
     deps = detect_dependencies()
@@ -677,6 +690,9 @@ def init_command(  # noqa: C901 -- baseline CC=49; split before extending
     elif local.servers:
         console.print("  Claude Code already has servers for this project, so no default bundle is added")
 
+    elif non_interactive and current.get("mcp_servers"):
+        console.print("  Keeping configured servers without adding a default bundle")
+
     elif non_interactive:
         available, unavailable = filter_bundle_by_availability("starter", deps)
         selected_mcp_servers = available
@@ -689,7 +705,7 @@ def init_command(  # noqa: C901 -- baseline CC=49; split before extending
     else:
         selected_mcp_servers = _prompt_mcp_server_selection(deps)
 
-    if not selected_mcp_servers and not has_own_servers:
+    if not selected_mcp_servers and not has_own_servers and not current.get("mcp_servers"):
         console.print("  [yellow]No MCP servers selected[/yellow]")
         if not non_interactive:
             proceed = questionary.confirm("Continue with empty configuration?", default=False).ask()
@@ -715,7 +731,8 @@ def init_command(  # noqa: C901 -- baseline CC=49; split before extending
     merged_mcp_servers = False
     final_mcp_servers = selected_mcp_servers  # Track what ends up in config
 
-    if config_mgr.exists() and not reset:
+    added: list[str] = []
+    if current:
         if non_interactive:
             # Non-interactive init keeps the existing configuration unless reset was requested.
             backup_path = config_mgr.backup()
@@ -811,23 +828,35 @@ def init_command(  # noqa: C901 -- baseline CC=49; split before extending
             console.print(f"  [yellow]Smoke test failed: {e}[/yellow]")
             console.print("  [dim]Configuration saved - verify manually with 'mcp-hangar serve'[/dim]")
 
-    # The pins are only writable into a file this command owns. After a MERGE the
-    # file is the user's, with servers this run never started, and rewriting it
-    # from the wizard's inputs would drop them.
+    # A merge must never approve changes to a server the user already pinned.
+    if merged_mcp_servers:
+        pins = {name: tools for name, tools in pins.items() if name in added}
     pinned_tools = 0
-    if pins and not merged_mcp_servers:
+    if pins:
         try:
-            # A fresh file has no pins of its own, so every tool here is pinned for the first time.
-            flagged = screen_first_pins({}, {r.mcp_server_id: r.definitions for r in test_result.results if r.success})
+            flagged = screen_first_pins(
+                {}, {r.mcp_server_id: r.definitions for r in test_result.results if r.mcp_server_id in pins}
+            )
             withdrawn = {server: list(tools) for server, tools in flagged.items()}
-            config_mgr.write_initial_config(mcp_server_defs, mcp_server_configs, deps, pins=pins, withdrawn=withdrawn)
+            if merged_mcp_servers:
+                merged = config_mgr.load()
+                for name, tools in pins.items():
+                    projection = merged["mcp_servers"][name].setdefault("tool_projection", {})
+                    projection.update(pins=tools, digest_enforcement="block")
+                    if "flat" in projection:
+                        projection["flat"] = sorted(tools)
+                    if name in withdrawn:
+                        projection["withdrawn"] = withdrawn[name]
+                config_mgr.save(merged)
+            else:
+                config_mgr.write_initial_config(
+                    mcp_server_defs, mcp_server_configs, deps, pins=pins, withdrawn=withdrawn
+                )
             pinned_tools = sum(len(tools) for tools in pins.values())
             console.print(f"  [green]Pinned:[/green] {pinned_tools} tool(s) in {config_mgr.config_path}")
             _say_flagged(flagged)
         except OSError as e:
             raise PermissionError(str(config_mgr.config_path), "write") from e
-    elif pins and merged_mcp_servers:
-        console.print("  [dim]Existing config merged - run 'mcp-hangar pin --write' to pin its tools[/dim]")
 
     # After the bundle's pins: that step rewrites the file from the wizard's
     # inputs, and would drop servers written into it before.
@@ -847,6 +876,7 @@ def init_command(  # noqa: C901 -- baseline CC=49; split before extending
         for client in clients:
             try:
                 moved = [imported.name for imported in report.imported if imported.client_key == client.key]
+                moved.extend(name for key, name in report.already_configured if key == client.key)
                 backup = write_hangar_entry(client, config_mgr.config_path, remove=moved)
             except OSError as e:
                 raise PermissionError(str(client.path), "write") from e
