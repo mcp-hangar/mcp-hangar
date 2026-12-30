@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -70,6 +71,16 @@ def test_the_readme_installs_inits_and_drifts_between_the_two_checks() -> None:
     assert "export PATH" in steps[0][1]
     assert "mcp-hangar init -y" in steps[2][1]
     assert "RUG_DESC" in steps[4][1]
+
+
+def test_no_shell_block_has_a_comment() -> None:
+    """An interactive zsh, the macOS default, runs `#` as a word: an apostrophe after it hangs the paste (docs#738)."""
+    text = (ROOT / "README.md").read_text(encoding="utf-8")
+    blocks = readme_quickstart.FENCE.findall(text)
+    comments = [line for block in blocks for line in block.splitlines() if re.search(r"(^|\s)#", line)]
+
+    assert blocks
+    assert comments == []
 
 
 def test_the_fixture_is_two_servers_of_the_readers_own(tmp_path: Path) -> None:
