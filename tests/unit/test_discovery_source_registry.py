@@ -21,7 +21,7 @@ import pytest
 
 from mcp_hangar.domain.discovery.discovery_source import DiscoverySource
 from mcp_hangar.domain.value_objects.discovery import DiscoveryMode
-from mcp_hangar.infrastructure.discovery import registry
+from mcp_hangar.infrastructure.discovery import kubernetes_source, registry
 from mcp_hangar.infrastructure.discovery.registry import (
     InvalidDiscoverySourceListError,
     UnknownDiscoveryModeError,
@@ -181,7 +181,9 @@ class TestAListThatIsNotOneRefuses:
 
     @pytest.mark.parametrize("value", [None, [], ["/srv/mcp"]])
     @pytest.mark.parametrize(("source_type", "key"), LISTS)
-    def test_a_list_or_nothing_is_taken(self, source_type, key, value):
+    def test_a_list_or_nothing_is_taken(self, monkeypatch, source_type, key, value):
+        # Built without its client library, as in CI's core install.
+        monkeypatch.setattr(kubernetes_source, "KUBERNETES_AVAILABLE", True)
         create_source(source_type, {"in_cluster": False, key: value})
 
     def test_the_boot_refuses_instead_of_running_without_the_source(self, monkeypatch):
