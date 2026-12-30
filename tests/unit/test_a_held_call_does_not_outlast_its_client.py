@@ -2,36 +2,20 @@
 
 from __future__ import annotations
 
-from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from mcp_hangar.approvals.bootstrap import DEFAULT_STDIO_WAIT_SECONDS, bootstrap_approvals, stdio_wait_seconds
+from mcp_hangar.approvals.bootstrap import bootstrap_approvals
 from mcp_hangar.approvals.models import ApprovalState
 from mcp_hangar.approvals.persistence.sqlite_approval_repository import SqliteApprovalRepository
+from mcp_hangar.domain.config_model import ApprovalsBlock
 from mcp_hangar.domain.value_objects.tool_access_policy import ToolAccessPolicy
 from mcp_hangar.infrastructure.persistence.database import Database, DatabaseConfig
 
 
-@pytest.mark.parametrize(
-    ("config", "expected"),
-    [
-        (None, DEFAULT_STDIO_WAIT_SECONDS),
-        ({}, DEFAULT_STDIO_WAIT_SECONDS),
-        ({"approvals": {"stdio_wait_seconds": 20}}, 20),
-        ({"approvals": {"stdio_wait_seconds": 0}}, DEFAULT_STDIO_WAIT_SECONDS),
-        ({"approvals": {"stdio_wait_seconds": -1}}, DEFAULT_STDIO_WAIT_SECONDS),
-        ({"approvals": {"stdio_wait_seconds": True}}, DEFAULT_STDIO_WAIT_SECONDS),
-        ({"approvals": {"stdio_wait_seconds": "20"}}, DEFAULT_STDIO_WAIT_SECONDS),
-    ],
-)
-def test_the_limit_is_a_positive_number_of_seconds(config: Any, expected: int) -> None:
-    assert stdio_wait_seconds(config) == expected
-
-
 def test_the_default_is_below_the_shortest_client_timeout_measured() -> None:
-    assert DEFAULT_STDIO_WAIT_SECONDS < 60
+    assert ApprovalsBlock().stdio_wait_seconds < 60
 
 
 @pytest.mark.parametrize(
@@ -43,7 +27,7 @@ def test_the_window_is_the_shorter_of_the_policy_and_the_limit_on_stdio(stdio, a
     service = bootstrap_approvals(
         database=MagicMock(),
         event_bus=MagicMock(),
-        config={"approvals": {"stdio_wait_seconds": 20}},
+        config=ApprovalsBlock(stdio_wait_seconds=20),
         repository=AsyncMock(),
         stdio=stdio,
     )
@@ -57,7 +41,7 @@ async def test_the_record_expires_with_the_wait_and_a_late_approve_is_refused(tm
     service = bootstrap_approvals(
         database=None,
         event_bus=MagicMock(),
-        config={"approvals": {"stdio_wait_seconds": 1}},
+        config=ApprovalsBlock(stdio_wait_seconds=1),
         repository=repository,
         stdio=True,
     )

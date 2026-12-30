@@ -9,10 +9,15 @@ from typing import Any
 from pydantic import ValidationError
 
 from .base import KEPT, UNKNOWN_KEY
+from .plugins import PluginModels
 from .sections import HangarConfigModel
 
 #: Where a value sits: the keys and list indexes from the document root.
 ConfigPath = tuple[str | int, ...]
+
+_UNCHECKED_BLOCK = (
+    "not checked: the channel's plugin registers no `config_model`. It gets the block as written; 3.0.0 refuses it"
+)
 
 
 @dataclass(frozen=True)
@@ -36,19 +41,30 @@ class BuiltConfig:
     problems: tuple[ConfigProblem, ...]
 
 
-def build_config_model(document: Mapping[Any, Any], *, interpolated: Collection[ConfigPath] = ()) -> BuiltConfig:
+def build_config_model(
+    document: Mapping[Any, Any], *, interpolated: Collection[ConfigPath] = (), channels: PluginModels | None = None
+) -> BuiltConfig:
     """Build the typed sections of *document*, whose `${VAR}`s are resolved and sat at *interpolated*.
+
+    *channels* holds the installed approval channels *document* names. The block of one that
+    registers no sub-model goes to the plugin as written, with a problem that warns.
 
     Validation is strict. What 2.x lets through is then repaired in a copy, an unknown
     key dropped and a kept value put in place, and the copy is validated again.
     3.0.0 removes the repair, and nothing else.
     """
     typed = {name: _copy(document[name]) for name in HangarConfigModel.model_fields if name in document}
-    problems: list[ConfigProblem] = []
+    channels = channels or {}
+    approvals = document.get("approvals")
+    problems = [
+        ConfigProblem(f"approvals.{name}", _UNCHECKED_BLOCK, refuses=False, unknown_key=False)
+        for name, model in channels.items()
+        if model is None and isinstance(approvals, dict) and name in approvals
+    ]
     repaired: set[ConfigPath] = set()
     while True:
         try:
-            return BuiltConfig(HangarConfigModel.model_validate(typed), tuple(problems))
+            return BuiltConfig(HangarConfigModel.model_validate(typed, context={"channels": channels}), tuple(problems))
         except ValidationError as exc:
             errors = exc.errors()
         refused = False

@@ -40,6 +40,7 @@ from mcp_hangar.server.bootstrap.reachability import (
     check_subsystem_reachability,
     enforce_subsystem_reachability,
 )
+from mcp_hangar.server.config import typed_config
 
 GATED = ToolAccessPolicy(approval_list=("refund_*",))
 
@@ -185,14 +186,16 @@ class TestApprovalChannelFinallyRoutes:
 
         entry_point = SimpleNamespace(name="pigeon", value="acme:factory", load=lambda: _Adapter)
         with patch("importlib.metadata.entry_points", return_value=[entry_point]):
-            router = ApprovalDeliveryRouter({"approvals": {"channel": "noop", "pigeon": {"loft": "north"}}})
+            router = ApprovalDeliveryRouter(
+                typed_config({"approvals": {"channel": "noop", "pigeon": {"loft": "north"}}}).approvals
+            )
             await router.send(_request("pigeon"))
 
         assert built == [{"loft": "north"}, "a-1"]
 
     @pytest.mark.asyncio
     async def test_an_approval_naming_no_channel_uses_the_global_one(self):
-        router = ApprovalDeliveryRouter({"approvals": {"channel": "event_stream"}})
+        router = ApprovalDeliveryRouter(typed_config({"approvals": {"channel": "event_stream"}}).approvals)
 
         assert isinstance(router._delivery_for(""), EventStreamApprovalDelivery)
         await router.send(_request(""))
@@ -200,7 +203,7 @@ class TestApprovalChannelFinallyRoutes:
     @pytest.mark.asyncio
     async def test_a_channel_nothing_claims_degrades_rather_than_raising(self):
         with patch("importlib.metadata.entry_points", return_value=[]):
-            router = ApprovalDeliveryRouter({"approvals": {"channel": "event_stream"}})
+            router = ApprovalDeliveryRouter(typed_config({"approvals": {"channel": "event_stream"}}).approvals)
             await router.send(_request("nobody-provides-this"))
 
             assert isinstance(router._delivery_for("nobody-provides-this"), NoOpApprovalDelivery)
@@ -208,7 +211,7 @@ class TestApprovalChannelFinallyRoutes:
     @pytest.mark.asyncio
     async def test_a_channel_first_seen_after_boot_is_still_routed(self):
         """A policy can arrive from a hot reload or over REST."""
-        router = ApprovalDeliveryRouter({"approvals": {"channel": "noop"}})
+        router = ApprovalDeliveryRouter(typed_config({"approvals": {"channel": "noop"}}).approvals)
 
         await router.send(_request("event_stream"))
 

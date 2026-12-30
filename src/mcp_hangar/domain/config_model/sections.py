@@ -11,6 +11,7 @@ from typing import Annotated, Any
 from pydantic import AfterValidator, Field
 
 from ...response_limit import ENV_VAR, parse_max_response_bytes
+from .approvals import ApprovalsBlock
 from .auth import AuthBlock
 from .base import ConfigModel, RefusingModel
 from .discovery import DiscoverySection
@@ -94,6 +95,7 @@ class HangarConfigModel(ConfigModel):
     """The document's typed sections."""
 
     auth: AuthBlock | None = None
+    approvals: ApprovalsBlock = ApprovalsBlock()
     execution: ExecutionConfig = ExecutionConfig()
     resource_links: Annotated[ResourceLinksConfig | None, reads_as(_ignored_unless_a_mapping)] = None
     http: HttpConfig | None = None

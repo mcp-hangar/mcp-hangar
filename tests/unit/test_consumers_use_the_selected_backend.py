@@ -103,7 +103,7 @@ class TestApprovalsTakeTheirRepositoryFromTheBackend:
         from mcp_hangar.approvals.bootstrap import bootstrap_approvals
 
         sentinel = object()
-        service = bootstrap_approvals(database=None, event_bus=None, config={}, repository=sentinel)
+        service = bootstrap_approvals(database=None, event_bus=None, config=None, repository=sentinel)
 
         assert service._repository is sentinel
 
@@ -114,7 +114,7 @@ class TestApprovalsTakeTheirRepositoryFromTheBackend:
         from mcp_hangar.infrastructure.persistence.database import Database, DatabaseConfig
 
         database = Database(DatabaseConfig(path=str(tmp_path / "approvals.db")))
-        service = bootstrap_approvals(database=database, event_bus=None, config={})
+        service = bootstrap_approvals(database=database, event_bus=None, config=None)
 
         assert type(service._repository).__name__ == "SqliteApprovalRepository"
 

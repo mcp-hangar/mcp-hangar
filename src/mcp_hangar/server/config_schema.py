@@ -115,7 +115,7 @@ SERVER_SPEC_KEYS = frozenset(
 SECTIONS: dict[str, frozenset[str] | None] = {
     # An id -> spec map; specs are checked against SERVER_SPEC_KEYS instead.
     "mcp_servers": None,
-    "approvals": frozenset({"channel", "delivery", "enabled", "slack", "stdio_wait_seconds", "webhook"}),
+    "approvals": None,  # typed
     "auth": None,  # typed: `domain.config_model` holds its keys and checks them (ADR-032)
     "config_reload": frozenset({"enabled", "interval_s", "use_watchdog"}),
     "coordination": frozenset({"lease_ttl_s", "renew_deadline_s", "renew_interval_s"}),
@@ -201,19 +201,6 @@ _REMOVED_SECTION_KEYS: dict[str, dict[str, str]] = {
         ),
     },
 }
-
-
-def _section_extras(name: str, section: Any) -> frozenset[str]:
-    """Keys a section accepts because of what else it says.
-
-    ``approvals.channel`` names the delivery channel and the channel reads its
-    settings from ``approvals.<channel>``. Core knows two channels; the rest are
-    installed entry points, so their names cannot be listed here, but the one
-    the config selects is right there in the config (#1664).
-    """
-    if name == "approvals" and isinstance(section, dict) and isinstance(section.get("channel"), str):
-        return frozenset({section["channel"]})
-    return frozenset()
 
 
 def _section_problems(name: str, section: Any, allowed: frozenset[str]) -> list[str]:
@@ -374,7 +361,7 @@ def validate_config(config: dict[str, Any]) -> list[str]:
     for name, allowed in SECTIONS.items():
         if allowed is None or name not in config:
             continue
-        problems += _section_problems(name, config[name], allowed | _section_extras(name, config[name]))
+        problems += _section_problems(name, config[name], allowed)
 
     servers = config.get("mcp_servers")
     if isinstance(servers, dict):

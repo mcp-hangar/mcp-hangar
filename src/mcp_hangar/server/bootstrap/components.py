@@ -110,10 +110,7 @@ def approvals_enabled(config: dict[str, Any]) -> bool:
     switch nobody sets. Set ``approvals.enabled: false`` to opt out; the startup
     reachability check then refuses a config that gates a tool anyway.
     """
-    approvals_config = config.get("approvals")
-    if not isinstance(approvals_config, dict):
-        return True
-    return bool(approvals_config.get("enabled", True))
+    return typed_config(config).approvals.enabled
 
 
 def _approval_repository_from_backend() -> Any:
@@ -156,7 +153,7 @@ def build_approval_service(config: dict[str, Any], event_bus: Any = None, *, std
         return bootstrap_approvals(
             database=get_database(database_config),
             event_bus=event_bus,
-            config=config,
+            config=typed_config(config).approvals,
             repository=_approval_repository_from_backend(),
             stdio=stdio,
         )

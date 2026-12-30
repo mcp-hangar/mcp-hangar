@@ -20,7 +20,8 @@ import typer
 import yaml
 from rich.console import Console
 
-from ....domain.config_model import HangarConfigModel, build_config_model
+from ....approvals.bootstrap import channel_models
+from ....domain.config_model import HangarConfigModel, NotLoaded
 from ....domain.exceptions import ConfigurationError
 from ....pin_recheck import pin_recheck_interval_s
 from ....server.config import (
@@ -28,6 +29,7 @@ from ....server.config import (
     _interpolate_env_vars,
     _max_consecutive_failures,
     build_config,
+    build_model,
     check_process_config,
 )
 from ....server.config_schema import validate_config
@@ -76,7 +78,7 @@ def _problems(raw: dict) -> tuple[list[str], list[str], list[str]]:
     config = _interpolate_env_vars(raw, interpolated=interpolated, unresolved=unresolved)
     placeholders = {".".join(map(str, path)): message for path, message in unresolved.items()}
 
-    built = build_config_model(config, interpolated=interpolated)
+    built = build_model(config, interpolated)
     found = [problem for problem in built.problems if problem.path not in placeholders]
     unknown = validate_config(config) + [str(p) for p in found if p.unknown_key and not p.refuses]
     refused = [f"{path}: {message}" for path, message in placeholders.items()] + [str(p) for p in found if p.refuses]
@@ -124,7 +126,10 @@ def check_command(
 
     problems, value_problems, kept = _problems(config)
 
-    if not problems and not value_problems and not kept:
+    # Read as written: a plugin is named by the file, not by a variable's value.
+    broken = [name for name, model in channel_models(config).items() if model is NotLoaded]
+
+    if not problems and not value_problems and not kept and not broken:
         console.print(f"[green]OK[/green] {path}: every key is one Hangar reads and every checked value is accepted.")
         return
 
@@ -144,4 +149,8 @@ def check_command(
         console.print(f"[red]FAIL[/red] {path}: {len(kept)} value(s) 2.x reads as before and 3.0.0 refuses:\n")
         for problem in kept:
             console.print(f"  {problem}")
+    if broken:
+        console.print(f"[red]FAIL[/red] {path}: {len(broken)} approval channel(s) have no plugin that loads:\n")
+        for name in broken:
+            console.print(f"  approvals channel {name}: it notifies nobody; the warning above says why")
     raise typer.Exit(1)
