@@ -79,6 +79,16 @@ class UnknownDiscoveryModeError(ValueError):
         super().__init__(f"unknown discovery mode {mode!r}; expected one of: {', '.join(known)}")
 
 
+class InvalidDiscoverySourceListError(ValueError):
+    """A setting of a source that has to be a list of names is not one.
+
+    Named for the same reason as the two above, and it never quotes the value.
+    """
+
+    def __init__(self, key: str, found: str) -> None:
+        super().__init__(f"{key} must be a list of non-empty strings, got {found}")
+
+
 def register_source_factory(source_type: str, factory: SourceFactory, *, replace: bool = False) -> None:
     """Make `source_type` constructible.
 
@@ -173,11 +183,26 @@ def _load_entry_points() -> None:
 # ---------------------------------------------------------------------------
 
 
+def _names(config: dict[str, Any], key: str) -> list[str] | None:
+    """The list under *key*, None when it is not set. A text is not a list of its letters."""
+    names = config.get(key)
+    if names is None:
+        return None
+    if not isinstance(names, list | tuple):
+        raise InvalidDiscoverySourceListError(key, type(names).__name__)
+    for name in names:
+        if not isinstance(name, str):
+            raise InvalidDiscoverySourceListError(key, f"an entry of type {type(name).__name__}")
+        if not name.strip():
+            raise InvalidDiscoverySourceListError(key, "an empty entry")
+    return list(names)
+
+
 def _kubernetes(mode: DiscoveryMode, config: dict[str, Any]) -> DiscoverySource:
     from . import KubernetesDiscoverySource
 
-    allowed = config.get("allowed_namespaces")
-    denied = config.get("denied_namespaces")
+    allowed = _names(config, "allowed_namespaces")
+    denied = _names(config, "denied_namespaces")
     return KubernetesDiscoverySource(
         mode=mode,
         namespaces=config.get("namespaces"),
@@ -195,7 +220,7 @@ def _docker(mode: DiscoveryMode, config: dict[str, Any]) -> DiscoverySource:
     return DockerDiscoverySource(
         mode=mode,
         socket_path=config.get("socket_path"),
-        allowed_mount_paths=list(config.get("allowed_mount_paths") or ()),
+        allowed_mount_paths=_names(config, "allowed_mount_paths"),
     )
 
 
