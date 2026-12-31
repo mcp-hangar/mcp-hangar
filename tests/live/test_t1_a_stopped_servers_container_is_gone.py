@@ -10,16 +10,18 @@ start runs all along and has to stay.
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 import time
 from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 import httpx
 import pytest
 
-from tests.live.conftest import running_hangar
+from tests.live.conftest import RunningHangar, running_hangar
 
 pytestmark = [pytest.mark.live, pytest.mark.t1]
 
@@ -68,9 +70,30 @@ def runtime(request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFac
     subprocess.run([name, "rmi", "-f", _IMAGE], capture_output=True, timeout=60, check=False)
 
 
+@pytest.fixture
+def foreign(runtime: str) -> Iterator[str]:
+    """A running container from the same image that Hangar did not start."""
+    container = _run(runtime, "run", "-d", "-i", _IMAGE)
+    yield container
+    subprocess.run([runtime, "rm", "-f", container], capture_output=True, timeout=60, check=False)
+
+
+@contextmanager
+def _serving(workdir: Path, config_text: str, runtime: str) -> Iterator[RunningHangar]:
+    """A gateway whose container servers run on *runtime*, also where both are installed.
+
+    One that does not come up fails the test: skipping would hide a refused configuration.
+    """
+    try:
+        with running_hangar(workdir, config_text, env=dict(os.environ, MCP_CONTAINER_RUNTIME=runtime)) as hangar:
+            yield hangar
+    except pytest.skip.Exception as exc:
+        pytest.fail(str(exc))
+
+
 def _config(runtime: str, kind: str, note: str) -> str:
     if kind == "container-mode":
-        server = f"    mode: {runtime}\n    image: {_IMAGE}\n    env:\n      NOTE: {note}\n"
+        server = f"    mode: container\n    image: {_IMAGE}\n    env:\n      NOTE: {note}\n"
     else:
         command = [runtime, "run", "--rm", "-i", "-e", f"NOTE={note}", _IMAGE]
         server = f"    mode: subprocess\n    command: {json.dumps(command)}\n"
@@ -78,10 +101,7 @@ def _config(runtime: str, kind: str, note: str) -> str:
 
 
 @pytest.mark.parametrize("kind", ["container-mode", "plain-run-command"])
-def test_no_container_outlives_its_server(tmp_path: Path, runtime: str, kind: str) -> None:
-    if (runtime, kind) == ("docker", "container-mode") and shutil.which("podman"):
-        pytest.skip("mode: docker runs podman where it is installed")
-    foreign = _run(runtime, "run", "-d", "-i", _IMAGE)
+def test_no_container_outlives_its_server(tmp_path: Path, runtime: str, foreign: str, kind: str) -> None:
     foreign_only = {foreign}
 
     def only_the_foreign_one_is_left() -> bool:
@@ -90,7 +110,7 @@ def test_no_container_outlives_its_server(tmp_path: Path, runtime: str, kind: st
             time.sleep(0.1)
         return _containers(runtime) == foreign_only
 
-    with running_hangar(tmp_path, _config(runtime, kind, "first")) as hangar:
+    with _serving(tmp_path, _config(runtime, kind, "first"), runtime) as hangar:
 
         def post(path: str) -> None:
             response = httpx.post(f"{hangar.base_url}/api{path}", json={}, timeout=60)
@@ -114,4 +134,3 @@ def test_no_container_outlives_its_server(tmp_path: Path, runtime: str, kind: st
 
     running = _run(runtime, "ps", "-q", "--no-trunc", "--filter", f"ancestor={_IMAGE}").split()
     assert running == [foreign]
-    _run(runtime, "rm", "-f", foreign)
