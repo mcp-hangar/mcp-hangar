@@ -29,9 +29,9 @@ class LaunchedContainer:
             behind it, so nothing after it has to be understood.
         rest: What follows `run`.
         env: The environment the client gets. It can name the runtime to talk to.
-        remove: Whether to remove the container in any state, as Hangar's own
-            launches do. Otherwise a running one is killed, and whether it is
-            then removed is up to the `--rm` of the command.
+        remove: Whether to also remove a container that never started, as for
+            Hangar's own launches. A running one is killed either way, and it
+            is up to the `--rm` of the command whether that removes it.
     """
 
     def __init__(self, run: Sequence[str], rest: Sequence[str], env: Mapping[str, str], *, remove: bool) -> None:
@@ -50,14 +50,24 @@ class LaunchedContainer:
             ids = listed.stdout.split()
             if listed.returncode == 0 and not ids:
                 return
-            ended = self._call([*(["rm", "-f"] if self._remove else ["kill"]), *ids], deadline) if ids else listed
+            ended = self._end(ids, deadline) if ids else listed
         except (OSError, subprocess.SubprocessError) as e:
             logger.warning("container_cleanup_failed", filter=self._filter, error_type=type(e).__name__)
             return
         if ended.returncode == 0:
             logger.info("container_left_by_its_client_ended", container_ids=ids)
         else:
+            # The runtime's own text only at DEBUG, as for any other process.
             logger.warning("container_cleanup_failed", filter=self._filter, exit_code=ended.returncode)
+            logger.debug("container_cleanup_failed_text", stderr=ended.stderr[-2000:])
+
+    def _end(self, ids: list[str], deadline: float) -> "subprocess.CompletedProcess[str]":
+        """Kill what runs, else remove what never ran.
+
+        Not `rm -f` for both: podman's sends SIGTERM and waits 10 seconds first.
+        """
+        running = self._call(["ps", "-q", "--filter", self._filter], deadline).stdout.split() if self._remove else ids
+        return self._call(["kill", *running] if running else ["rm", "-f", *ids], deadline)
 
     def _call(self, arguments: list[str], deadline: float) -> "subprocess.CompletedProcess[str]":
         return subprocess.run(

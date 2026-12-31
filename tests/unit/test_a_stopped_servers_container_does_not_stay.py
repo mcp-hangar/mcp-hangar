@@ -32,7 +32,13 @@ with open(state + "/calls", "a") as calls:
 if args[0] == "container":
     args = args[1:]
 known = [name for name in os.listdir(state) if name.isdigit()]
-if args[0] == "run":
+if args[0] == "run" and args[-1] == "example/created:1":
+    # Stopped between creating its container and starting it.
+    with open(state + "/999999999", "w") as f:
+        f.write(args[args.index("--label") + 1])
+    print("up", file=sys.stderr, flush=True)
+    time.sleep(60)
+elif args[0] == "run":
     container = subprocess.Popen(["sleep", "60"], stdin=-3, stdout=-3, stderr=-3, start_new_session=True)
     labels = [args[i + 1] for i, arg in enumerate(args) if arg == "--label"]
     with open(f"{{state}}/{{container.pid}}", "w") as f:
@@ -49,12 +55,17 @@ elif args[0] == "ps":
     if os.path.exists(state + "/hangs"):
         time.sleep(60)
     label = args[args.index("--filter") + 1].removeprefix("label=")
+    if "-aq" not in args:
+        known = [name for name in known if name != "999999999"]
     print("\\n".join(name for name in known if label in open(f"{{state}}/{{name}}").read().split("\\n")))
-elif args[0] in ("kill", "rm"):
+elif args[0] == "kill":
     for name in args[1:]:
-        if name.isdigit():
-            os.kill(int(name), signal.SIGKILL)
-            os.unlink(f"{{state}}/{{name}}")
+        os.kill(int(name), signal.SIGKILL)
+        os.unlink(f"{{state}}/{{name}}")
+elif args[0] == "rm":
+    if args[-1] != "999999999":
+        time.sleep(10)  # as podman does for a running one
+    os.unlink(f"{{state}}/{{args[-1]}}")
 """
 
 
@@ -85,7 +96,7 @@ def runtime(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Runtime
     for name in Runtime(state).containers():
         try:
             os.kill(int(name), signal.SIGKILL)
-        except ProcessLookupError:
+        except (ProcessLookupError, OverflowError):
             pass
 
 
@@ -134,6 +145,14 @@ def test_a_client_something_else_killed_has_its_container_ended(runtime: Runtime
     client.process.wait()
     client.close()
     assert runtime.containers() == set()
+
+
+def test_a_container_that_never_started_is_removed(runtime: Runtime) -> None:
+    client = LAUNCHES["container-mode"]("example/created:1")
+    assert runtime.containers() == {"999999999"}
+    client.close()
+    assert runtime.containers() == set()
+    assert runtime.calls() == ["ps", "ps", "rm"]
 
 
 def test_a_server_that_ends_with_its_input_costs_no_call(runtime: Runtime, launch: Launch, monkeypatch) -> None:

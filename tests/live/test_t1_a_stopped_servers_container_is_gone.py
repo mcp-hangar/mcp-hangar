@@ -75,7 +75,9 @@ def foreign(runtime: str) -> Iterator[str]:
     """A running container from the same image that Hangar did not start."""
     container = _run(runtime, "run", "-d", "-i", _IMAGE)
     yield container
-    subprocess.run([runtime, "rm", "-f", container], capture_output=True, timeout=60, check=False)
+    # Whatever a failed case left behind too, so the next one starts clean.
+    for left in _containers(runtime):
+        subprocess.run([runtime, "rm", "-f", left], capture_output=True, timeout=60, check=False)
 
 
 @contextmanager
@@ -112,25 +114,32 @@ def test_no_container_outlives_its_server(tmp_path: Path, runtime: str, foreign:
 
     with _serving(tmp_path, _config(runtime, kind, "first"), runtime) as hangar:
 
+        def state() -> str:
+            """What a failure needs to be understood: every container with its labels, and the gateway's cleanup lines."""
+            columns = "{{.ID}} {{.Status}} {{.Labels}}"
+            listed = _run(runtime, "ps", "-a", "--no-trunc", "--filter", f"ancestor={_IMAGE}", "--format", columns)
+            log = hangar.log_path.read_text(errors="replace").splitlines()
+            return "\n".join([f"foreign: {foreign}", listed, *(line for line in log if "container_" in line)])
+
         def post(path: str) -> None:
             response = httpx.post(f"{hangar.base_url}/api{path}", json={}, timeout=60)
             assert response.status_code == 200, response.text
 
         post("/mcp_servers/stubborn/start")
-        assert len(_containers(runtime)) == 2
+        assert len(_containers(runtime)) == 2, state()
         post("/mcp_servers/stubborn/stop")
-        assert only_the_foreign_one_is_left(), "after a stop"
+        assert only_the_foreign_one_is_left(), f"after a stop\n{state()}"
 
         post("/mcp_servers/stubborn/start")
         (tmp_path / "config.yaml").write_text(_config(runtime, kind, "second"))
         post("/config/reload")
-        assert only_the_foreign_one_is_left(), "after a reload"
+        assert only_the_foreign_one_is_left(), f"after a reload\n{state()}"
 
         post("/mcp_servers/stubborn/start")
-        assert len(_containers(runtime)) == 2
+        assert len(_containers(runtime)) == 2, state()
         hangar.proc.terminate()
         assert hangar.proc.wait(timeout=30) == 0, hangar.output()
-        assert only_the_foreign_one_is_left(), "after the gateway's exit"
+        assert only_the_foreign_one_is_left(), f"after the gateway's exit\n{state()}"
 
     running = _run(runtime, "ps", "-q", "--no-trunc", "--filter", f"ancestor={_IMAGE}").split()
     assert running == [foreign]
