@@ -115,7 +115,7 @@ def test_no_container_outlives_its_server(tmp_path: Path, runtime: str, foreign:
     with _serving(tmp_path, _config(runtime, kind, "first"), runtime) as hangar:
 
         def state() -> str:
-            """What a failure needs to be understood: every container with its labels, and the gateway's cleanup lines."""
+            """Every container with its labels, and the gateway's cleanup lines, to explain a failure."""
             columns = "{{.ID}} {{.Status}} {{.Labels}}"
             listed = _run(runtime, "ps", "-a", "--no-trunc", "--filter", f"ancestor={_IMAGE}", "--format", columns)
             log = hangar.log_path.read_text(errors="replace").splitlines()
