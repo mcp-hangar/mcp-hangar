@@ -62,6 +62,7 @@ from ..exceptions import (
     ParamHeaderRefusedError,
     ResponseTooLarge,
     ToolDefinitionChangedError,
+    ToolDefinitionInvalidError,
     ToolInvocationError,
     ToolNotFoundError,
     UpstreamPeerKeyMismatchError,
@@ -2014,14 +2015,17 @@ class McpServer(AggregateRoot):
             raise CapabilityBlockedError(self.mcp_server_id, mode)
 
     def _check_judged(self, tool_name: str, judged: JudgedTool | None) -> None:
-        """Refuse to send a call judged on another definition than the one served now (must hold lock).
+        """Refuse to send a call the gates did not judge on the definition served now (must hold lock).
 
-        The gates judge a call's pins before this server is known to be running,
-        and `ensure_ready()` can start a new process after them (#2522).
+        They ran before this server is known to be running, and `ensure_ready()`
+        can start a new process after them (#2522). A definition that cannot be
+        served refuses the call with or without a pin (#2529).
         """
+        tool = self._tools.get(tool_name)
+        if tool is not None and tool.fault is not None:
+            raise ToolDefinitionInvalidError(self.mcp_server_id, tool_name)
         if judged is None:
             return
-        tool = self._tools.get(tool_name)
         if tool is None:
             raise ToolNotFoundError(self.mcp_server_id, tool_name)
         definition = tool.to_dict()
@@ -2313,6 +2317,7 @@ class McpServer(AggregateRoot):
             CannotStartMcpServerError: If mcp_server cannot be started
             ToolNotFoundError: If tool doesn't exist
             ToolDefinitionChangedError: If the tool is not the one *judged*
+            ToolDefinitionInvalidError: If the tool's definition cannot be served
             ToolInvocationError: If invocation fails
         """
         from mcp_hangar.context import get_identity_context

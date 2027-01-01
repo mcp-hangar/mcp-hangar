@@ -1,7 +1,10 @@
 """Tool catalog value object for mcp_servers."""
 
 from dataclasses import dataclass
+from functools import cached_property
 from typing import Any
+
+from ..services.definition_fault import definition_fault
 
 
 @dataclass(frozen=True)
@@ -43,6 +46,11 @@ class ToolSchema:
     #: definition, so there is nothing here to namespace against today -- but a
     #: future stamp on this object must merge rather than replace.
     meta: dict[str, Any] | None = None
+
+    @cached_property
+    def fault(self) -> str | None:
+        """Why this tool cannot be served, or None when it can: `definition_fault`, computed once (#2529)."""
+        return definition_fault(self.to_dict())
 
     def to_dict(self) -> dict:
         """Convert to dictionary representation, in wire (camelCase) names.
