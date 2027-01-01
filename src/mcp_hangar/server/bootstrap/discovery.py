@@ -24,6 +24,7 @@ from ...domain.exceptions import (
 from ...domain.security.input_validator import InputValidator
 from ...domain.value_objects.provenance import Provenance, discovered_description
 from ...infrastructure.discovery.registry import (
+    InvalidDiscoverySourceListError,
     UnknownDiscoveryModeError,
     UnknownDiscoverySourceError,
     create_source,
@@ -78,7 +79,7 @@ def create_discovery_orchestrator(config: dict[str, Any]) -> DiscoveryOrchestrat
         source_config = _migrate_namespace_policy(source_type, source_config, discovery_config)
         try:
             orchestrator.add_source(create_source(source_type, source_config))
-        except (UnknownDiscoverySourceError, UnknownDiscoveryModeError):
+        except (UnknownDiscoverySourceError, UnknownDiscoveryModeError, InvalidDiscoverySourceListError):
             # Deliberately NOT caught. A configured source that silently does
             # nothing is the failure this codebase keeps finding: the operator
             # believes the fleet is watched and one startup warning is the only
@@ -89,6 +90,7 @@ def create_discovery_orchestrator(config: dict[str, Any]) -> DiscoveryOrchestrat
             # named type to get here at all: the fault barrier below catches
             # every `Exception`, so a bare `ValueError` would turn "silently
             # additive" into "silently absent" rather than into a refusal.
+            # So does a list that is not one.
             raise
         except ImportError as e:
             # An optional dependency is missing -- a deployment shape, not a
