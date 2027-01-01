@@ -154,7 +154,7 @@ class TestInitExistingConfig:
                     "old": {
                         "mode": "subprocess",
                         "command": ["old"],
-                        "tool_projection": {"withdrawn": ["retired_tool"]},
+                        "tool_projection": {"flat": [], "withdrawn": ["retired_tool"]},
                     }
                 },
                 "tool_access": {"mode": "front_door"},

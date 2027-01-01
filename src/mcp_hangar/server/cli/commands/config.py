@@ -14,7 +14,7 @@ question directly, so it answers it.
 from collections.abc import Callable
 from functools import partial
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, NamedTuple
 
 import typer
 import yaml
@@ -30,7 +30,7 @@ from ....server.config import (
     build_config,
     check_process_config,
 )
-from ....server.config_schema import validate_config
+from ....server.config_schema import strict_mode, validate_config
 from ..config_path import DEFAULT_RULE_HELP, resolve_config_path
 
 
@@ -64,8 +64,18 @@ def _value_problems(config: dict) -> list[str]:
     return problems
 
 
-def _problems(raw: dict) -> tuple[list[str], list[str], list[str]]:
-    """What is wrong with *raw*: keys nothing reads, values the boot refuses, values 2.x only warns about.
+class _Problems(NamedTuple):
+    """What is wrong with one document."""
+
+    unknown: list[str]  # keys nothing reads
+    unset: dict[str, str]  # by path, the values whose `${VAR}` has no value here
+    refused: list[str]  # what the typed sections refuse
+    values: list[str]  # what the checks after them refuse, which take a refused section as its default
+    kept: list[str]  # values 2.x only warns about
+
+
+def _problems(raw: dict) -> _Problems:
+    """What is wrong with *raw*.
 
     `${VAR}` is resolved first, as the boot does, and every unset one is reported.
     While one is unset only key names and the typed sections are checked: the other
@@ -79,10 +89,23 @@ def _problems(raw: dict) -> tuple[list[str], list[str], list[str]]:
     built = build_config_model(config, interpolated=interpolated)
     found = [problem for problem in built.problems if problem.path not in placeholders]
     unknown = validate_config(config) + [str(p) for p in found if p.unknown_key and not p.refuses]
-    refused = [f"{path}: {message}" for path, message in placeholders.items()] + [str(p) for p in found if p.refuses]
-    if not unresolved:
-        refused += _value_problems(LoadedConfig(config, built.model or HangarConfigModel()))
-    return unknown, refused, [str(p) for p in found if not p.unknown_key and not p.refuses]
+    refused = [str(p) for p in found if p.refuses]
+    values = [] if unresolved else _value_problems(LoadedConfig(config, built.model or HangarConfigModel()))
+    return _Problems(
+        unknown, placeholders, refused, values, [str(p) for p in found if not p.unknown_key and not p.refuses]
+    )
+
+
+def startup_problems(raw: dict) -> tuple[list[str], list[str]]:
+    """Why a gateway would not start on *raw*, and the paths whose `${VAR}` is not set here.
+
+    The two are apart because the second is about this process's environment, which need
+    not be the gateway's. While it is not empty, the first leaves out what `mcp_servers`
+    and the other untyped sections would be refused for. So it does while a typed section
+    is refused: read as its default, a broken `tool_access` would have `flat` removed.
+    """
+    unknown, unset, refused, values, kept = _problems(raw)
+    return (refused or values) + (unknown + kept if strict_mode() else []), list(unset)
 
 
 app = typer.Typer(name="config", help="Inspect and validate configuration")
@@ -122,7 +145,8 @@ def check_command(
         console.print(f"[red]{path} does not contain a configuration mapping.[/red]")
         raise typer.Exit(2)
 
-    problems, value_problems, kept = _problems(config)
+    problems, unset, refused, values, kept = _problems(config)
+    value_problems = [f"{at}: {message}" for at, message in unset.items()] + refused + values
 
     if not problems and not value_problems and not kept:
         console.print(f"[green]OK[/green] {path}: every key is one Hangar reads and every checked value is accepted.")
