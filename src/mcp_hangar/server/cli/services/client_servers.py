@@ -88,9 +88,8 @@ def read_detected(cwd: Path | None = None) -> list[ClientServers]:
 def read_client_servers(client: McpClient) -> ClientServers:
     """Read the top-level `mcpServers` map of *client*'s file.
 
-    Only the top level is read. `~/.claude.json` also keeps per-directory
-    servers under `projects.<path>.mcpServers`; those are not this file's
-    user-scope servers and are left for a later stage to decide on.
+    Only the top level is read. `~/.claude.json` also keeps servers private to
+    one project; `read_local_scope` names those, and nothing imports them.
 
     The `mcp-hangar` entry is skipped without a problem: it is Hangar itself.
     """
@@ -134,6 +133,52 @@ def read_client_servers(client: McpClient) -> ClientServers:
         else:
             servers.append(parsed)
     return ClientServers(client, tuple(servers), tuple(problems))
+
+
+@dataclass(frozen=True)
+class LocalScope:
+    """The servers `claude mcp add` keeps for one project: its default scope (#2516)."""
+
+    project: str
+    servers: tuple[str, ...] = ()
+
+
+def read_local_scope(cwd: Path | None = None) -> LocalScope:
+    """The names of the servers Claude Code lists only for the project at *cwd*.
+
+    Named, not imported. Such a server is private to one project, and the Hangar
+    config usually serves every project and client of this user, so moving it
+    would widen who reaches it. A file that cannot be read has none here;
+    `read_client_servers` is what reports it.
+    """
+    project = _claude_project_key(cwd or Path.cwd())
+    try:
+        document = json.loads((Path.home() / ".claude.json").read_bytes())
+        servers = document["projects"][project]["mcpServers"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return LocalScope(project)
+    names = servers if isinstance(servers, dict) else {}
+    return LocalScope(project, tuple(name for name in names if name != HANGAR_ENTRY_NAME))
+
+
+def _claude_project_key(cwd: Path) -> str:
+    """The `projects` key Claude Code uses for *cwd*: the repository's root, or *cwd* outside one.
+
+    A linked worktree shares the key of its main repository. Checked against
+    `claude mcp add` 2.1.358, submodules and bare repositories included.
+    """
+    here = cwd.resolve()
+    for directory in (here, *here.parents):
+        marker = directory / ".git"
+        if not marker.exists():
+            continue
+        try:
+            git_dir = directory / marker.read_text(encoding="utf-8").strip().removeprefix("gitdir: ")
+            common = (git_dir / (git_dir / "commondir").read_text(encoding="utf-8").strip()).resolve()
+        except (OSError, ValueError):  # a directory, or a file no linked worktree has
+            return directory.as_posix()
+        return (common.parent if common.name == ".git" else common).as_posix()
+    return here.as_posix()
 
 
 def _parse_entry(name: str, raw: object) -> ClientServer | str:

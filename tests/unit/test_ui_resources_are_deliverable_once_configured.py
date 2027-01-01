@@ -29,6 +29,7 @@ import pytest
 import yaml
 
 from mcp_hangar.context import identity_context_var
+from mcp_hangar.domain.exceptions import ConfigurationError
 from mcp_hangar.domain.services.ui_resource_guard import (
     UiResourceGuard,
     get_ui_resource_guard,
@@ -216,9 +217,11 @@ class TestTheConfigSurface:
         assert guard.evaluate(_UI, "tenant:b").csp == DEFAULT_UI_CSP
 
     def test_consent_cannot_be_turned_off_from_the_file(self, tmp_path: Path) -> None:
-        """SEP-1865 mandates it; the key is not read (ADR-024)."""
-        self._load(tmp_path, {"tenants": {_TENANT: {"allowlist": [_UI], "require_consent": False}}})
+        """SEP-1865 mandates it, so there is no such key (ADR-024)."""
+        with pytest.raises(ConfigurationError, match="require_consent: unknown key"):
+            self._load(tmp_path, {"tenants": {_TENANT: {"allowlist": [_UI], "require_consent": False}}})
 
+        self._load(tmp_path, {"tenants": {_TENANT: {"allowlist": [_UI]}}})
         assert get_ui_resource_guard().evaluate(_UI, _TENANT).requires_consent
 
     @pytest.mark.parametrize(
@@ -226,9 +229,10 @@ class TestTheConfigSurface:
         [{"allowlist": "ui://reports/"}, {"allowlist": [123]}, "not-a-mapping"],
         ids=["allowlist not a list", "entry not a str", "tenant not a mapping"],
     )
-    def test_an_unparseable_entry_leaves_that_tenant_denied(self, tmp_path: Path, spec: Any) -> None:
+    def test_an_unparseable_entry_refuses_and_opens_nothing(self, tmp_path: Path, spec: Any) -> None:
         """The failure of this block cannot open the surface it guards."""
-        self._load(tmp_path, {"tenants": {_TENANT: spec}})
+        with pytest.raises(ConfigurationError, match=f"ui_resources.tenants.{_TENANT}"):
+            self._load(tmp_path, {"tenants": {_TENANT: spec}})
 
         assert not get_ui_resource_guard().evaluate(_UI, _TENANT).allowed
 

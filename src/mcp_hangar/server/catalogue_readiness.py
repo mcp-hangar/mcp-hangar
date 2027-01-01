@@ -125,8 +125,6 @@ from ..metrics import record_catalogue_retry
 
 logger = get_logger(__name__)
 
-#: How long readiness may wait for the list, and the retry may run, unless `retry_for_s` says otherwise.
-DEFAULT_RETRY_FOR_S = 600.0
 #: How often the retry looks again at what is still missing.
 RETRY_POLL_S = 1.0
 #: The least time between two attempts on one server, and before its first.
@@ -142,7 +140,6 @@ NOT_RETRIED = frozenset({DEAD_GIVEN_UP, DEAD_CAPABILITY_BLOCKED})
 _LOCAL_BACKENDS = frozenset({"sqlite"})
 
 _WHERE = "tool_access.required_catalogue"
-_KEYS = frozenset({"servers", "retry_for_s"})
 
 
 @dataclass(frozen=True)
@@ -161,38 +158,26 @@ class RequiredCatalogue:
     retry_for_s: float
 
 
-def required_catalogue(full_config: Mapping[str, Any]) -> RequiredCatalogue | None:
+def required_catalogue(full_config: dict[str, Any]) -> RequiredCatalogue | None:
     """``tool_access.required_catalogue``, checked against ``mcp_servers``. Absent means None.
 
     Raises:
-        ConfigurationError: If the block is malformed or carries a key nothing
-            reads; if it names something that is not a server or group in
-            ``mcp_servers``, or a group with no members, which could never be
+        ConfigurationError: If it names something that is not a server or group
+            in ``mcp_servers``, or a group with no members, which could never be
             projected; or if it requires a local-mode server where only the
-            lease holder may start one.
+            lease holder may start one. The model refuses the rest.
     """
-    tool_access = full_config.get("tool_access")
-    block = tool_access.get("required_catalogue") if isinstance(tool_access, dict) else None
+    from .config import typed_config  # it imports the tools, which import this module
+
+    block = typed_config(full_config).tool_access.required_catalogue
     if block is None:
         return None
-    if not isinstance(block, dict):
-        raise ConfigurationError(f"Invalid {_WHERE}: it must be a mapping with a `servers` list.")
-    unknown = sorted(set(block) - _KEYS)
-    if unknown:
-        raise ConfigurationError(f"Invalid {_WHERE}: unknown key(s) {unknown}; allowed keys: {sorted(_KEYS)}.")
-
-    names = block.get("servers")
-    if not isinstance(names, list) or not names or not all(isinstance(name, str) and name for name in names):
-        raise ConfigurationError(
-            f"Invalid {_WHERE}.servers {names!r}. It must be a non-empty list of server or group ids; "
-            f"omit {_WHERE} entirely to keep readiness independent of the catalogue."
-        )
     servers = full_config.get("mcp_servers")
     specs: Mapping[str, Any] = servers if isinstance(servers, dict) else {}
     known = _known_servers(specs)
-    requirements = tuple(_requirement(name, specs, known) for name in dict.fromkeys(names))
+    requirements = tuple(_requirement(name, specs, known) for name in dict.fromkeys(block.servers))
     _refuse_what_only_the_lease_holder_starts(full_config, requirements, known)
-    return RequiredCatalogue(requirements=requirements, retry_for_s=_retry_for_s(block))
+    return RequiredCatalogue(requirements=requirements, retry_for_s=block.retry_for_s)
 
 
 def _is_group(spec: Any) -> bool:
@@ -290,17 +275,6 @@ def _refuse_what_only_the_lease_holder_starts(
             "replica that does not hold it could never project one. Use `remote` mode for a server every replica "
             "must serve, or take it off the list."
         )
-
-
-def _retry_for_s(block: Mapping[str, Any]) -> float:
-    raw = block.get("retry_for_s", DEFAULT_RETRY_FOR_S)
-    # `True` is an int to isinstance; a flag here is a mistake, not a duration.
-    if isinstance(raw, bool) or not isinstance(raw, int | float) or raw <= 0:
-        raise ConfigurationError(
-            f"Invalid {_WHERE}.retry_for_s {raw!r}. It must be a number of seconds above 0: how long readiness "
-            f"may wait for the list, and the retry may run. Omit it for the default; to not wait at all, omit {_WHERE}."
-        )
-    return float(raw)
 
 
 def _met(requirement: Requirement, registry: ToolProjectionRegistry) -> bool:

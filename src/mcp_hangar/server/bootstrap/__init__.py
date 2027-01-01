@@ -181,6 +181,12 @@ class ApplicationContext:
 
         release_idle_lone_call_threads()
 
+        # The refused calls still waiting to be recorded, while the event store
+        # and the audit export can take them (#2517).
+        from ...fastmcp_server import withheld_calls
+
+        withheld_calls.flush()
+
         # Shutdown observability (tracing, audit export)
         shutdown_observability()
 
@@ -367,9 +373,8 @@ def _warn_if_the_declared_roles_bind_nothing(full_config: dict[str, Any], princi
     """
     from mcp_hangar.auth.config import parse_auth_config
 
-    tool_access = full_config.get("tool_access")
-    mode = tool_access.get("mode", "egress") if isinstance(tool_access, dict) else "egress"
-    if parse_auth_config(typed_config(full_config).auth).enabled or mode == "front_door":
+    model = typed_config(full_config)
+    if parse_auth_config(model.auth).enabled or model.tool_access.mode == "front_door":
         return
     logger.warning(
         "stdio_principal_roles_not_enforced",
