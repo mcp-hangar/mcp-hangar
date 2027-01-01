@@ -61,6 +61,8 @@ logging:
   json_format: true
 tool_access:
   mode: front_door
+  required_catalogue:
+    servers: [region, math]
 headers:
   param_validation:
     required: true
@@ -161,9 +163,11 @@ def front_door(tmp_path_factory: pytest.TempPathFactory) -> Iterator[_FrontDoor]
         server=str(_REGION_SERVER),
         math=str(_MATH_SERVER),
     )
-    with running_hangar(workdir, config) as hangar:
+    # Ready once both are projected. They start one after another, and between the
+    # two `add` is a name nobody holds.
+    with running_hangar(workdir, config, wait_for_ready=True) as hangar:
         door = _FrontDoor(base_url=hangar.base_url, key=keys[_TENANT], log_path=hangar.log_path)
-        # The first calls start the upstreams; the tests then read a warm front door.
+        # One served call of each tool, so that a test which fails is not about the setup.
         for tool, arguments, headers in (
             (_TOOL, {"region": "eu-west-1"}, {"Mcp-Param-Region": "eu-west-1"}),
             ("add", {"a": 1, "b": 2}, {}),
