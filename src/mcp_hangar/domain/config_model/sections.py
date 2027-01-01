@@ -1,6 +1,6 @@
 """The typed sections of the document. None is a key that is not set; its reader owns the default.
 
-`auth` holds its defaults itself: there a null is refused, not a key that is not set.
+A trust section holds its defaults itself: there a null is refused, not a key that is not set.
 """
 
 from __future__ import annotations
@@ -14,6 +14,7 @@ from ...response_limit import ENV_VAR, parse_max_response_bytes
 from .auth import AuthBlock
 from .base import ConfigModel, RefusingModel
 from .fields import FrozenMap, reads_as
+from .trust import HeadersConfig, HotLoadingConfig, InterceptorsConfig, SsrfBlock, ToolAccessBlock, UiResourcesConfig
 
 #: The `budget` label of a tenant refusal that no entry applied to. Refused as a
 #: tenant id, so the label cannot also name a tenant.
@@ -95,3 +96,9 @@ class HangarConfigModel(ConfigModel):
     execution: ExecutionConfig = ExecutionConfig()
     resource_links: Annotated[ResourceLinksConfig | None, reads_as(_ignored_unless_a_mapping)] = None
     http: HttpConfig | None = None
+    tool_access: ToolAccessBlock = ToolAccessBlock()
+    ssrf: SsrfBlock | None = None
+    headers: Annotated[HeadersConfig | None, reads_as(_ignored_unless_a_mapping)] = None
+    ui_resources: Annotated[UiResourcesConfig | None, reads_as(_ignored_unless_a_mapping)] = None
+    interceptors: Annotated[InterceptorsConfig | None, reads_as(_ignored_unless_a_mapping)] = None
+    hot_loading: HotLoadingConfig = HotLoadingConfig()

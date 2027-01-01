@@ -350,16 +350,17 @@ def test_the_l7_size_limit_counts_the_answers() -> None:
 
 
 def test_the_payload_size_validator_counts_the_answers() -> None:
+    from mcp_hangar.domain.config_model import PayloadSizeBlock
     from mcp_hangar.server.tools.batch import configure_interceptors
 
     with _door() as door:
-        configure_interceptors([{"type": "payload_size", "max_bytes": 64}])
+        configure_interceptors([PayloadSizeBlock(type="payload_size", max_bytes=64)])
         try:
             first = _input_required(door)  # name and empty arguments fit
             before = len(door.upstream.received)
             payload = _retry_with(door, first["requestState"], {"action": "accept", "content": {"item": "x" * 64}})
         finally:
-            configure_interceptors(None)
+            configure_interceptors()
 
         assert payload["result"]["isError"] is True, payload
         assert "exceeds cap 64" in payload["result"]["content"][0]["text"]

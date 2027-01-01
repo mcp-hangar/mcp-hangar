@@ -119,7 +119,7 @@ class TestEveryPathBuildsTheSameModel:
     def test_the_models_are_equal(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         models = [load(tmp_path, self.SECTIONS) for load in OPERATOR_PATHS.values()]
 
-        assert models[0].model_dump(exclude_none=True) == self.SECTIONS
+        assert models[0].model_dump(exclude_unset=True) == self.SECTIONS
         assert models == [models[0]] * len(models)
         _built_by_the_builder(monkeypatch, self.SECTIONS)
 
@@ -511,9 +511,19 @@ class TestTheNextSection:
 
         assert {name for name in typed if SECTIONS.get(name, "absent") is not None} == set()
         lookup = re.compile(r"config\w*(?:\.get\(|\[)[\"'](" + "|".join(sorted(typed)) + r")[\"']")
-        readers = {path.name: lookup.findall(path.read_text(encoding="utf-8")) for path in (ROOT / "src").rglob("*.py")}
-        # The exporter writes `execution` from the limits in force; it reads nothing.
-        assert {name for name, found in readers.items() if found} <= {"config_serializer.py", "smoke_test.py"}
+        package = ROOT / "src" / "mcp_hangar"
+        readers = {
+            str(path.relative_to(package)): lookup.findall(path.read_text(encoding="utf-8"))
+            for path in package.rglob("*.py")
+        }
+        assert {name for name, found in readers.items() if found} == {
+            "server/config_serializer.py",  # the exporter writes `execution` from the limits in force; it reads nothing
+            "server/cli/services/client_import.py",  # reads and writes the operator's file as text, before any load
+            "server/cli/services/smoke_test.py",
+            # A server's own `http.headers`, not the section.
+            "domain/value_objects/config.py",
+            "infrastructure/launchers/http.py",
+        }
 
     def test_a_copy_keeps_the_model(self, tmp_path: Path) -> None:
         loaded = load_configuration(_write(tmp_path / "c.yaml", {"http": {}}), load_servers=False)

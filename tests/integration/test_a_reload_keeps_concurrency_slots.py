@@ -76,7 +76,7 @@ def _reset() -> None:
     reset_tool_access_resolver()
     reset_tool_projection_registry()
     clear_header_exposure_policies()
-    batch.configure_interceptors(None)
+    batch.configure_interceptors()
     reset_concurrency_manager()
     server_config._BUILT_FROM.clear()
     repository = get_runtime().repository
