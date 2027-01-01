@@ -9,7 +9,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, cast
 
@@ -31,6 +31,7 @@ from mcp_hangar.observability.conventions import Discovery
 from mcp_hangar.observability.tracing import get_tracer, record_handled_failure
 
 if TYPE_CHECKING:
+    from mcp_hangar.domain.config_model import DiscoverySection
     from mcp_hangar.domain.security.input_validator import InputValidator
 
 # Import main metrics for unified observability
@@ -67,26 +68,17 @@ class DiscoveryConfig:
     drain_timeout_s: int = 30
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> DiscoveryConfig:
-        """Create from dictionary (e.g., from config.yaml).
-
-        Args:
-            data: Configuration dictionary
-
-        Returns:
-            DiscoveryConfig instance
-        """
-        security_data = data.get("security", {})
-        lifecycle_data = data.get("lifecycle", {})
-
+    def from_section(cls, section: DiscoverySection) -> DiscoveryConfig:
+        """Create from the `discovery` section of a configuration."""
+        block = section.security
         return cls(
-            enabled=data.get("enabled", True),
-            refresh_interval_s=data.get("refresh_interval_s", 30),
-            auto_register=data.get("auto_register", True),
-            security=SecurityConfig.from_dict(security_data),
-            default_ttl_s=lifecycle_data.get("default_ttl_s", 90),
-            check_interval_s=lifecycle_data.get("check_interval_s", 10),
-            drain_timeout_s=lifecycle_data.get("drain_timeout_s", 30),
+            enabled=section.enabled,
+            refresh_interval_s=section.refresh_interval_s,
+            auto_register=section.auto_register,
+            security=SecurityConfig(**{f.name: getattr(block, f.name) for f in fields(SecurityConfig)}),
+            default_ttl_s=section.lifecycle.get("default_ttl_s", 90),
+            check_interval_s=section.lifecycle.get("check_interval_s", 10),
+            drain_timeout_s=section.lifecycle.get("drain_timeout_s", 30),
         )
 
 

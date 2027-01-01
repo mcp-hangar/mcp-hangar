@@ -141,19 +141,28 @@ class TestConfigFileManagerMerge:
 class TestInitExistingConfig:
     """Tests for init command with existing configuration."""
 
-    def test_non_interactive_creates_backup(self, runner):
-        """Non-interactive mode should backup and overwrite."""
+    def test_non_interactive_keeps_existing_settings_and_creates_backup(self, runner):
+        """Non-interactive mode should back up and merge."""
         from mcp_hangar.server.cli.main import app
 
         with tempfile.TemporaryDirectory() as tmpdir:
             config_path = Path(tmpdir) / "config.yaml"
 
             # Create existing config
-            existing = {"mcp_servers": {"old": {"mode": "subprocess", "command": ["old"]}}}
+            existing = {
+                "mcp_servers": {
+                    "old": {
+                        "mode": "subprocess",
+                        "command": ["old"],
+                        "tool_projection": {"withdrawn": ["retired_tool"]},
+                    }
+                },
+                "tool_access": {"mode": "front_door"},
+            }
             with open(config_path, "w") as f:
                 yaml.dump(existing, f)
 
-            runner.invoke(
+            result = runner.invoke(
                 app,
                 [
                     "init",
@@ -167,14 +176,14 @@ class TestInitExistingConfig:
                 ],
             )
 
-            # Check backup was created
+            assert result.exit_code == 0, result.output
             backups = list(Path(tmpdir).glob("config.backup.*.yaml"))
             assert len(backups) == 1
+            assert yaml.safe_load(backups[0].read_text()) == existing
 
-            # Check old provider was replaced
-            with open(config_path) as f:
-                new_config = yaml.safe_load(f)
-            assert "old" not in new_config.get("mcp_servers", {})
+            new_config = yaml.safe_load(config_path.read_text())
+            assert new_config["mcp_servers"]["old"] == existing["mcp_servers"]["old"]
+            assert new_config["tool_access"] == existing["tool_access"]
 
     def test_abort_preserves_config(self, runner):
         """Abort should preserve existing configuration."""

@@ -145,6 +145,28 @@ class TestWhatIsLeftWhereItWas:
         assert yaml.safe_load(config.read_text())["mcp_servers"]["math"]["command"] == ["mine"]
         assert "already has a server with this name" in report.not_imported[0].reason
 
+    def test_only_matching_connections_are_already_configured(self, tmp_path: Path) -> None:
+        config = tmp_path / "config.yaml"
+        stdio = {"mode": "subprocess", "command": ["run"], "args": ["one"], "env": {"A": "1"}}
+        remote = {"mode": "remote", "endpoint": "https://example.com/mcp", "http": {"headers": {"X": "1"}}}
+        servers = {"same": remote, "headers": remote, "args": stdio, "env": stdio}
+        config.write_text(yaml.safe_dump({"mcp_servers": servers}))
+        source = _project(
+            tmp_path,
+            {
+                "same": {"url": remote["endpoint"], "headers": {"X": "1"}},
+                "headers": {"url": remote["endpoint"], "headers": {"X": "2"}},
+                "args": {"command": "run", "args": ["two"], "env": {"A": "1"}},
+                "env": {"command": "run", "args": ["one"], "env": {"A": "2"}},
+            },
+        )
+
+        report = import_client_servers(config, [source], observe=_answers({}))
+
+        assert report.already_configured == [("claude-code-project", "same")]
+        assert {left.name for left in report.not_imported} == {"headers", "args", "env"}
+        assert report.backup is None
+
     def test_one_name_in_two_clients_is_imported_once_or_refused_when_they_differ(self, tmp_path: Path) -> None:
         config = tmp_path / "config.yaml"
         (tmp_path / "a").mkdir()

@@ -7,7 +7,7 @@ from ...domain.contracts.command import CommandHandler
 from ...domain.contracts.event_bus import IEventBus
 from ...domain.contracts.mcp_server_runtime import McpServerRuntime
 from ...domain.contracts.runtime_store import IRuntimeMcpServerStore
-from ...domain.exceptions import McpServerNotFoundError, ToolInvocationError
+from ...domain.exceptions import McpServerNotFoundError, ToolDefinitionChangedError, ToolInvocationError
 from ...domain.repository import IMcpServerRepository
 from ...logging_config import get_logger
 from ...metrics import mcp_server_stop_reason, observe_tool_call, record_error, record_mcp_server_start
@@ -179,6 +179,7 @@ class InvokeToolHandler(BaseMcpServerHandler):
                 progress_token=command.progress_token,
                 logical_target=command.logical_target,
                 upstream_input=command.upstream_input,
+                judged=command.judged,
             )
 
         except Exception as e:  # noqa: BLE001 -- fault-barrier: catch for metrics recording, then re-raise
@@ -189,7 +190,10 @@ class InvokeToolHandler(BaseMcpServerHandler):
             # unknown tool, a failed cold start) has none, so it counts here.
             # Every raise after a ToolInvocationFailed carries its correlation_id.
             # Ask the exception, not the batch: a concurrent call can drain it.
-            if not (isinstance(e, ToolInvocationError) and "correlation_id" in e.details):
+            # A changed definition is not a failed call: its pins are judged
+            # again, and it is refused as a gate refuses it, or sent (#2522).
+            counted = isinstance(e, ToolInvocationError) and "correlation_id" in e.details
+            if not counted and not isinstance(e, ToolDefinitionChangedError):
                 observe_tool_call(command.mcp_server_id, command.tool_name, 0.0, False, type(e).__name__)
             raise
 

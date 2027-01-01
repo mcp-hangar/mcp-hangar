@@ -13,6 +13,7 @@ from pydantic import AfterValidator, Field
 from ...response_limit import ENV_VAR, parse_max_response_bytes
 from .auth import AuthBlock
 from .base import ConfigModel, RefusingModel
+from .discovery import DiscoverySection
 from .fields import FrozenMap, reads_as
 from .trust import HeadersConfig, HotLoadingConfig, InterceptorsConfig, SsrfBlock, ToolAccessBlock, UiResourcesConfig
 
@@ -102,3 +103,4 @@ class HangarConfigModel(ConfigModel):
     ui_resources: Annotated[UiResourcesConfig | None, reads_as(_ignored_unless_a_mapping)] = None
     interceptors: Annotated[InterceptorsConfig | None, reads_as(_ignored_unless_a_mapping)] = None
     hot_loading: HotLoadingConfig = HotLoadingConfig()
+    discovery: DiscoverySection = DiscoverySection()

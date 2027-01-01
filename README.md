@@ -29,8 +29,9 @@ In MCP, the tool list is a hint the client caches; the call path is the only sur
 
 ```bash
 pip install mcp-hangar
-# or: uv pip install mcp-hangar
 ```
+
+Or, with uv, `uv pip install mcp-hangar`.
 
 Upgrading rather than installing fresh? The migration steps live in the
 [upgrade guide](https://mcp-hangar.io/docs/upgrade).
@@ -47,10 +48,12 @@ change: a demo upstream that rewrites its own tool description on request. Run
 this where your project's `.mcp.json` is; it adds a `demo` entry, or creates the
 file if there is none.
 
+The demo needs the `mcp` SDK, which the installer's Python has. If you installed
+with `pip`, put the Python you installed into in place of
+`$HOME/.mcp-hangar/venv/bin/python`, here and where you change the demo below.
+
 <!-- ci:quickstart -->
 ```bash
-# the demo needs the mcp SDK, which the installer's Python has (if you installed
-# with pip, put the Python you installed into in place of $HOME/.mcp-hangar/venv/bin/python)
 git clone https://github.com/mcp-hangar/mcp-hangar
 "$HOME/.mcp-hangar/venv/bin/python" - <<'PY'
 import json, os, pathlib
@@ -158,10 +161,22 @@ auth:
       roles: [viewer]
 ```
 
+Pin the tools:
+
 ```bash
-mcp-hangar pin --config config.yaml --write               # pin the tools
-mcp-hangar serve --config config.yaml                     # stdio (your MCP client)
-mcp-hangar serve --config config.yaml --http --port 8000  # HTTP + REST API at /api/
+mcp-hangar pin --config config.yaml --write
+```
+
+Then serve them over stdio, for your MCP client:
+
+```bash
+mcp-hangar serve --config config.yaml
+```
+
+Or over HTTP, with the REST API at `/api/`:
+
+```bash
+mcp-hangar serve --config config.yaml --http --port 8000
 ```
 
 > Over stdio, the process that spawned Hangar is the trust boundary -- there is

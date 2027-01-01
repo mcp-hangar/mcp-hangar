@@ -1,8 +1,8 @@
 """The configuration document as one typed model (ADR-032).
 
 ``base``: the strict, frozen models. ``fields``: shared field types.
-``sections``: what the document holds, with the trust sections in ``auth``
-and ``trust``. ``build``: the one function that builds it, with every problem named by its
+``sections``: what the document holds, with the trust sections in ``auth``,
+``discovery`` and ``trust``. ``build``: the one function that builds it, with every problem named by its
 path from the document root.
 
 To type a section: write its model, add it to `HangarConfigModel`, set its entry in
@@ -13,6 +13,7 @@ that is not in `HangarConfigModel` still goes to its reader as the dict it was.
 from .auth import AuthBlock
 from .base import ConfigModel, RefusingModel
 from .build import BuiltConfig, ConfigPath, ConfigProblem, build_config_model
+from .discovery import DiscoverySection, DiscoverySecurityBlock
 from .sections import ExecutionConfig, HangarConfigModel
 from .trust import PayloadSizeBlock
 
@@ -21,6 +22,8 @@ __all__ = [
     "BuiltConfig",
     "ConfigModel",
     "ConfigProblem",
+    "DiscoverySection",
+    "DiscoverySecurityBlock",
     "ExecutionConfig",
     "HangarConfigModel",
     "ConfigPath",

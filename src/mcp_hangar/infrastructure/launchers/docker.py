@@ -12,6 +12,7 @@ from mcp_hangar.logging_config import get_logger
 from mcp_hangar.stdio_client import StdioClient
 
 from .base import McpServerLauncher
+from .leftover import LaunchedContainer
 
 logger = get_logger(__name__)
 
@@ -250,9 +251,12 @@ class DockerLauncher(McpServerLauncher):
         # Log launch
         logger.info(f"Launching Docker container: {image}")
 
+        env_for_runtime = operator_environ()  # podman can pass its own environment on (env_host)
+        container = LaunchedContainer(cmd[:2], cmd[2:], env_for_runtime, remove=True)
+
         try:
             process = subprocess.Popen(
-                cmd,
+                container.command,
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,  # Capture stderr for live log streaming
@@ -260,11 +264,11 @@ class DockerLauncher(McpServerLauncher):
                 # MCP stdio is UTF-8; a locale codec ended capture on the first byte it rejected (#1688).
                 encoding="utf-8",
                 errors="replace",
-                env=operator_environ(),  # podman can pass its own environment on (env_host)
+                env=env_for_runtime,
                 bufsize=1,
                 shell=False,  # Never use shell
             )
-            return StdioClient(process)
+            return StdioClient(process, end_leftover=container.end)
         except FileNotFoundError as e:
             raise McpServerStartError(
                 mcp_server_id="unknown",

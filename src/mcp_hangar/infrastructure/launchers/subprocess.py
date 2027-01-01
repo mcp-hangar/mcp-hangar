@@ -13,6 +13,7 @@ from mcp_hangar.logging_config import get_logger
 from mcp_hangar.stdio_client import StdioClient
 
 from .base import McpServerLauncher
+from .leftover import container_run_by
 
 logger = get_logger(__name__)
 
@@ -223,9 +224,10 @@ class SubprocessLauncher(McpServerLauncher):
         logger.info(f"Launching subprocess: {program}", argument_count=argument_count)
         logger.debug(f"Subprocess full command: {resolved_command}")
 
+        container = container_run_by(resolved_command, process_env)
         try:
             process = subprocess.Popen(
-                resolved_command,
+                container.command if container else resolved_command,
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,  # Capture stderr for error diagnostics
@@ -238,7 +240,7 @@ class SubprocessLauncher(McpServerLauncher):
                 # Security: Don't use shell
                 shell=False,
             )
-            return StdioClient(process)
+            return StdioClient(process, end_leftover=container.end if container else None)
         except FileNotFoundError as e:
             raise McpServerStartError(
                 mcp_server_id="unknown",

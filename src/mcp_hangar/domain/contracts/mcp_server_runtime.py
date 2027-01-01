@@ -20,6 +20,7 @@ from collections.abc import Iterable
 from typing import Any, Protocol, runtime_checkable
 
 from ..events import DomainEvent
+from ..value_objects.tool_digest import JudgedTool
 
 
 @runtime_checkable
@@ -108,6 +109,7 @@ class SupportsToolInvocation(Protocol):
         progress_token: str | None = None,
         logical_target: str = "",
         upstream_input: dict[str, Any] | None = None,
+        judged: JudgedTool | None = None,
     ) -> dict[str, Any]:
         """Invoke a tool on the mcp_server.
 
@@ -115,6 +117,8 @@ class SupportsToolInvocation(Protocol):
         requireApproval verdict (#921); None means nothing was granted.
         ``logical_target``: what the caller named, the group for a group call
         (#1594), recorded on the invocation events; empty for the server itself.
+        ``judged``: what the call's pins were judged on; a server that serves
+        another definition raises ``ToolDefinitionChangedError`` (#2522).
         """
         ...
 
