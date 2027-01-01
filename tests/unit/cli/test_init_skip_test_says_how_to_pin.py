@@ -102,8 +102,12 @@ def test_a_merge_that_adds_nothing_has_no_pin_step(config: Path, args: list[str]
     assert _next_steps(config, "--skip-clients", *args) == LAST_STEPS
 
 
-def test_a_tool_access_that_is_no_mapping_does_not_break_the_summary(config: Path) -> None:
-    config.write_text(yaml.safe_dump({"mcp_servers": {"fetch": _stdio("fetch_echo")}, "tool_access": "front_door"}))
+def test_a_tool_access_that_is_no_mapping_does_not_break_the_summary(
+    config: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("HANGAR_TEST_NOT_SET", raising=False)
+    unset = "${HANGAR_TEST_NOT_SET}"
+    config.write_text(yaml.safe_dump({"mcp_servers": {"fetch": _stdio("fetch_echo")}, "tool_access": unset}))
 
     assert _next_steps(config, "--skip-clients") == LAST_STEPS
 
