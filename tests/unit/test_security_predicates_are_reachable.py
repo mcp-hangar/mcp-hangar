@@ -655,7 +655,7 @@ def _served(topology: str, upstream_url: str, workdir: Path) -> Iterator[_Gatewa
         if runtime is not None:
             for mcp_server in runtime.repository.get_all().values():
                 mcp_server.shutdown()
-        configure_interceptors(None)
+        configure_interceptors()
         configure_tenant_limits({})
         # The front door's listen relay keeps the loop of the stream it served,
         # which closes with the client, and its sink outlives the app.

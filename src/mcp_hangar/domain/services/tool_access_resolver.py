@@ -24,9 +24,8 @@ import logging
 import threading
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
-from typing import Any, Literal, cast
+from typing import Any, Literal
 
-from ..exceptions import ConfigurationError
 from ..value_objects import ToolAccessPolicy
 from ..value_objects.access import DEFAULT_KIND, PolicyKind
 
@@ -44,38 +43,6 @@ logger = logging.getLogger(__name__)
 #                  egress behaviour.
 TopologyMode = Literal["egress", "front_door"]
 _DEFAULT_MODE: TopologyMode = "egress"
-
-
-def configured_topology_mode(config: Mapping[str, Any]) -> TopologyMode:
-    """The topology a configuration asks for in ``tool_access.mode``.
-
-    Startup applies what this returns, and a reload compares it with the
-    running mode: the front-door tool surface is built at boot, so a reload
-    refuses a mode it cannot follow rather than applying half of it.
-
-    An ABSENT key still means "egress": a deployment that never opted in must
-    not be silently switched to the fail-closed topology by an upgrade.
-
-    An UNRECOGNISED value is a hard error. An operator who wrote
-    ``mode: front-door`` (hyphen) or ``mode: frontdoor`` was configuring this
-    deliberately, and quietly resolving their typo to ``egress`` hands them the
-    permissive topology while their config file says otherwise -- a warning in
-    the log is not a fair trade for that.
-
-    Raises:
-        ConfigurationError: If tool_access.mode is present but not a valid mode.
-    """
-    tool_access_config = config.get("tool_access", {})
-    raw_mode = tool_access_config.get("mode") if isinstance(tool_access_config, dict) else None
-
-    if raw_mode is None:
-        return _DEFAULT_MODE
-    if raw_mode in ("egress", "front_door"):
-        return cast(TopologyMode, raw_mode)
-    raise ConfigurationError(
-        f"Invalid tool_access.mode {raw_mode!r}. Valid values are 'egress' and 'front_door'; "
-        "omit the key entirely to keep the default 'egress' topology."
-    )
 
 
 # What a policy governs -- `PolicyKind` and `DEFAULT_KIND` -- is defined with

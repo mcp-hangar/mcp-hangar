@@ -117,7 +117,7 @@ class TestTheConfiguration:
         required = required_catalogue(_config("search", "payments", "search"))
 
         assert required == _required(_server_req("search"), _server_req("payments"))
-        assert required.retry_for_s == catalogue_readiness.DEFAULT_RETRY_FOR_S
+        assert required.retry_for_s == 600
 
     def test_an_unknown_name_is_refused_naming_it(self) -> None:
         with pytest.raises(ConfigurationError, match="'paymnets', which is not a server or group in mcp_servers"):

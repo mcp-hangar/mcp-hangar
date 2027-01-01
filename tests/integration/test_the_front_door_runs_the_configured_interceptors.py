@@ -42,7 +42,7 @@ def validator() -> Iterator[None]:
     try:
         yield
     finally:
-        configure_interceptors(None)
+        configure_interceptors()
 
 
 def _flat_payload(door: FrontDoor, arguments: dict[str, Any]) -> dict[str, Any]:
@@ -104,7 +104,7 @@ class TestTheConfiguredValidatorRunsOnTheFlatPath:
 
 def test_with_no_validator_configured_the_same_payload_is_served() -> None:
     """The control: the refusal above is the validator's, not the payload's."""
-    configure_interceptors(None)
+    configure_interceptors()
     with front_door((_TOOL,)) as door:
         result = door.result(TENANT_A, _TOOL, _OVER)
 

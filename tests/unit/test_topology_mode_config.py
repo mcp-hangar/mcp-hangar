@@ -52,12 +52,9 @@ class TestAbsenceIsBackwardCompatible:
         assert _mode_after({"tool_access": {}}) == "egress"
 
     def test_tool_access_section_of_the_wrong_shape(self):
-        """A non-dict tool_access is treated as absent, not as an error.
-
-        It cannot carry a mode, so there is no operator intent to honour or
-        contradict here.
-        """
-        assert _mode_after({"tool_access": "yes please"}) == "egress"
+        """A non-dict tool_access was read as absent; a trust section refuses it (ADR-032 section 5)."""
+        with pytest.raises(ConfigurationError, match="tool_access: must be a mapping, got str"):
+            _mode_after({"tool_access": "yes please"})
 
 
 class TestMisspelledModeRefusesToStart:
@@ -70,14 +67,13 @@ class TestMisspelledModeRefusesToStart:
             _init_topology_mode_from_config({"tool_access": {"mode": value}})
         assert "tool_access.mode" in str(excinfo.value)
 
-    def test_error_names_the_valid_values_and_the_opt_out(self):
+    def test_error_names_the_valid_values(self):
         """The message has to be actionable at 3am."""
         with pytest.raises(ConfigurationError) as excinfo:
             _init_topology_mode_from_config({"tool_access": {"mode": "front-door"}})
         message = str(excinfo.value)
         assert "'egress'" in message
         assert "'front_door'" in message
-        assert "omit the key" in message
 
     def test_a_typo_never_leaves_the_resolver_on_the_permissive_mode(self):
         """The point of the change: no silent downgrade.

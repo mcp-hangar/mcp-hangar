@@ -26,7 +26,8 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 
-from mcp_hangar.server.config_schema import SECTIONS
+from mcp_hangar.domain.config_model import build_config_model
+from mcp_hangar.server.config_schema import SECTIONS, validate_config
 
 _SRC = Path(__file__).resolve().parents[2] / "src" / "mcp_hangar"
 
@@ -54,7 +55,8 @@ def test_every_section_the_loader_reads_is_in_the_schema():
 
     # The scan itself has to keep working: an empty result would pass this test
     # while proving nothing, which is how a gate quietly stops being one.
-    assert len(read) >= 10, f"the scan found almost nothing, so it is no longer matching the readers: {read}"
+    # A typed section has no such reader, so the floor is two sections that have one.
+    assert read.keys() >= {"mcp_servers", "rate_limit"}, f"the scan no longer matches the readers: {read}"
 
     missing = {name: where for name, where in read.items() if name not in SECTIONS}
     assert not missing, (
@@ -64,23 +66,18 @@ def test_every_section_the_loader_reads_is_in_the_schema():
 
 
 def test_ui_resources_survives_strict_validation():
-    """The reported config, verbatim from `docs/upgrade.md`."""
-    from mcp_hangar.server.config_schema import validate_config
+    """The reported config, verbatim from `docs/upgrade.md`. The section is typed now (#2437)."""
+    config = {
+        "mcp_servers": {},
+        "ui_resources": {"tenants": {"tenant:a": {"allowlist": ["ui://reports/"]}}},
+    }
 
-    problems = validate_config(
-        {
-            "mcp_servers": {},
-            "ui_resources": {"tenants": {"tenant:a": {"allowlist": ["ui://reports/"]}}},
-        }
-    )
-
-    assert problems == []
+    assert validate_config(config) == []
+    assert build_config_model(config).problems == ()
 
 
 def test_a_typo_inside_the_section_is_still_reported():
     """Adding the section must not make its contents unvalidated."""
-    from mcp_hangar.server.config_schema import validate_config
+    [problem] = build_config_model({"mcp_servers": {}, "ui_resources": {"tenant": {}}}).problems
 
-    problems = validate_config({"mcp_servers": {}, "ui_resources": {"tenant": {}}})
-
-    assert problems and "tenant" in problems[0]
+    assert str(problem) == "ui_resources.tenant: unknown key; allowed keys: ['tenants']"
