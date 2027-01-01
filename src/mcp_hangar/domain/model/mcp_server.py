@@ -78,6 +78,7 @@ from ..value_objects.tool_digest import JudgedTool
 from .aggregate import AggregateRoot
 from .health_tracker import HealthTracker
 from .mcp_server_config import McpServerConfig
+from .session_renewal import SessionRenewal
 from .tool_catalog import ToolCatalog, ToolSchema
 
 logger = get_logger(__name__)
@@ -359,6 +360,22 @@ def _list_all_tools(call_page: Callable[[dict[str, Any]], dict[str, Any]], mcp_s
     return joined
 
 
+#: How long a call waits for another call's renewal of the session, without a timeout of its own.
+_RENEWAL_WAIT_S = 30.0
+
+
+def _session_of(client: Any) -> object | None:
+    """The session *client* has now; None for a transport that has none."""
+    return client.session if getattr(type(client), "binds_calls_to_session", False) is True else None
+
+
+def _send(client: Any, method: str, params: dict[str, Any], session: object | None, **timeout: float | None) -> Any:
+    """``client.call``, for *session* alone when the transport has sessions."""
+    if session is None:
+        return client.call(method, params, **timeout)
+    return client.call(method, params, session=session, **timeout)
+
+
 class McpServer(AggregateRoot):
     """
     McpServer aggregate root.
@@ -560,6 +577,11 @@ class McpServer(AggregateRoot):
         # Prevents concurrent invoke_tool() calls from issuing duplicate
         # tools/list RPCs when the tool is not yet in the catalog.
         self._refresh_in_progress = False
+
+        #: The upstream session `_tools` was listed on, swapped with it under the
+        #: lock (#2528): a call checked against the one is sent only on the other.
+        self._session: object | None = None
+        self._session_renewal = SessionRenewal()
 
         # Thread safety
         # Lock hierarchy level: PROVIDER (10)
@@ -1487,7 +1509,14 @@ class McpServer(AggregateRoot):
         return isinstance(data, dict) and data.get("reason") == SESSION_TERMINATED_REASON
 
     def _call_with_session_recovery(
-        self, client: Any, method: str, params: dict[str, Any], timeout: float | None = None
+        self,
+        client: Any,
+        method: str,
+        params: dict[str, Any],
+        timeout: float | None = None,
+        *,
+        session: object | None = None,
+        retake: Callable[[], tuple[Any, object | None]] | None = None,
     ) -> Any:
         """Call *method*, re-handshaking once if the upstream lost our session.
 
@@ -1501,15 +1530,38 @@ class McpServer(AggregateRoot):
         it is an upstream that will not hold one, and looping would turn a
         recoverable blip into an unbounded retry against a sick backend.
 
+        The call goes on *session*, by default the one the catalogue was listed
+        on, and on no later one: a new session can be a new process with other
+        tools (#2528). *retake* gives the client and session to send it on again,
+        and raises when it may not be sent there.
+        """
+        if session is None:
+            session = self._session
+        response = _send(client, method, params, session, timeout=timeout)
+        if not self._is_session_terminated(response):
+            return response
+        wait_s = _RENEWAL_WAIT_S if timeout is None else timeout
+        if not self._session_renewal.run(lambda: self._renew_session(client, session, method), wait_s):
+            return response
+        client, session = (client, self._session) if retake is None else retake()
+        return _send(client, method, params, session, timeout=timeout)
+
+    def _renew_session(self, client: Any, session: object | None, method: str) -> bool:
+        """Replace the lost *session* and the catalogue listed on it, and announce a changed one (#2528).
+
         Failing to renegotiate records a health failure; succeeding does not.
         That ordering is the decision: a session lost to an ordinary restart is
         not evidence of an unhealthy upstream, and marking it so would pull the
         pod out of its Service for something that just healed itself.
-        """
-        response = client.call(method, params, timeout=timeout)
-        if not self._is_session_terminated(response):
-            return response
 
+        Returns:
+            Whether the server has another session now, from here or from a
+            renewal that ended before this one began.
+        """
+        with self._lock:
+            if self._session is not session:
+                return True
+            before = self._tools.to_dict()
         logger.warning(
             "mcp_session_terminated_renegotiating",
             mcp_server_id=self.mcp_server_id,
@@ -1531,10 +1583,14 @@ class McpServer(AggregateRoot):
                 method=method,
                 error_type=bounded_error_type(type(exc).__qualname__),
             )
-            return response
+            return False
 
         logger.info("mcp_session_renegotiated", mcp_server_id=self.mcp_server_id, method=method)
-        return client.call(method, params, timeout=timeout)
+        with self._lock:
+            changed = self._tools.to_dict() != before
+        if changed:
+            self._announce_catalogue()
+        return True
 
     def _perform_mcp_handshake(self, client: Any, *, probe: bool = True) -> None:
         """Perform the MCP startup handshake and tools/list discovery.
@@ -1613,7 +1669,7 @@ class McpServer(AggregateRoot):
             # reason. Skipped on the stateless branch above: no handshake
             # happened, so there is no session to finish.
             self._notify_initialized(client)
-        self._discover_tools(client)
+        self._discover_tools(client, renewing=not probe)
 
     def _failed_step(self, client: Any, step: str, error: dict[str, Any], suggestion: str) -> McpServerStartError:
         """The start error for a handshake *step* that was answered with *error* (#2479).
@@ -1687,9 +1743,14 @@ class McpServer(AggregateRoot):
             logger.info("mcp_handshake_stateless_upstream", mcp_server_id=self.mcp_server_id)
         return modern
 
-    def _discover_tools(self, client: Any) -> None:
-        """List the upstream's tools and open its server-to-client channel."""
-        tools_resp = _list_all_tools(lambda params: client.call("tools/list", params), self.mcp_server_id)
+    def _discover_tools(self, client: Any, *, renewing: bool = False) -> None:
+        """List the upstream's tools and open its server-to-client channel.
+
+        *renewing*: on a new session of the client in use. Its list is dropped if
+        the server was stopped or started again meanwhile.
+        """
+        session = _session_of(client)
+        tools_resp = _list_all_tools(lambda params: _send(client, "tools/list", params, session), self.mcp_server_id)
         if "error" in tools_resp:
             raise self._failed_step(
                 client,
@@ -1699,7 +1760,11 @@ class McpServer(AggregateRoot):
             )
 
         tool_list = tools_resp.get("result", {}).get("tools", [])
-        self._tools.update_from_list(tool_list)
+        with self._lock:
+            if renewing and self._client is not client:
+                return
+            self._tools.update_from_list(tool_list)
+            self._session = session
 
         # Open the standing server->client channel (#882). Without it every
         # upstream-initiated message -- progress, logs, tools/list_changed --
@@ -2339,6 +2404,7 @@ class McpServer(AggregateRoot):
         needs_refresh = False
         tool_found = False
         client = None
+        session = None
         with self._lock:
             self._check_serving()
             if self._tools.has(tool_name):
@@ -2353,7 +2419,7 @@ class McpServer(AggregateRoot):
                 # Tool exists, proceed directly to invocation
                 self._check_judged(tool_name, judged)
                 self._health._total_invocations += 1
-                client = self._client
+                client, session = self._client, self._session
                 self._record_event(
                     ToolInvocationRequested(
                         mcp_server_id=self.mcp_server_id,
@@ -2370,14 +2436,15 @@ class McpServer(AggregateRoot):
             refresh_result = None
             # Copy client reference for I/O -- already validated as READY above
             with self._lock:
-                refresh_client = self._client
+                refresh_client, listed_on = self._client, self._session
 
             if refresh_client is None:
                 raise ToolInvocationError(self.mcp_server_id, "mcp_server client is None")
 
             try:
                 refresh_result = _list_all_tools(
-                    lambda params: refresh_client.call("tools/list", params, timeout=5.0), self.mcp_server_id
+                    lambda params: _send(refresh_client, "tools/list", params, listed_on, timeout=5.0),
+                    self.mcp_server_id,
                 )
             except (OSError, TimeoutError, ClientError) as e:
                 refresh_error = e
@@ -2397,7 +2464,9 @@ class McpServer(AggregateRoot):
                         self._health.record_failure()
                         raise refresh_error
 
-                    if refresh_error is None and refresh_result and "result" in refresh_result:
+                    # A session renewed meanwhile brought its own, later list (#2528).
+                    stale = self._session is not listed_on
+                    if refresh_error is None and refresh_result and "result" in refresh_result and not stale:
                         tool_list = refresh_result.get("result", {}).get("tools", [])
                         self._tools.update_from_list(tool_list)
                         refreshed = True
@@ -2412,7 +2481,7 @@ class McpServer(AggregateRoot):
                     self._check_judged(tool_name, judged)
                     tool_found = True
                     self._health._total_invocations += 1
-                    client = self._client
+                    client, session = self._client, self._session
                     self._record_event(
                         ToolInvocationRequested(
                             mcp_server_id=self.mcp_server_id,
@@ -2437,12 +2506,23 @@ class McpServer(AggregateRoot):
         if client is None:
             raise ToolInvocationError(self.mcp_server_id, "mcp_server client is None")
 
+        def retake() -> tuple[Any, object | None]:
+            """The client and session to send the call on again: what it was checked for, once more (#2528)."""
+            nonlocal client
+            with self._lock:
+                self._check_serving()
+                self._check_judged(tool_name, judged)
+                client = self._client
+                return client, self._session
+
         try:
             response = self._call_with_session_recovery(
                 client,
                 "tools/call",
                 _tool_call_params(tool_name, arguments, progress_token, upstream_input),
                 timeout=timeout,
+                session=session,
+                retake=retake,
             )
         except (ResponseTooLarge, ParamHeaderRefusedError):
             # A limit the gateway enforces, or a call its client would not send
@@ -2707,15 +2787,17 @@ class McpServer(AggregateRoot):
         A listing that fails keeps the catalogue it had.
 
         Returns:
-            Whether the catalogue changed and was announced.
+            Whether the catalogue changed and was announced from this listing.
         """
         with self._lock:
             if self._state != McpServerState.READY or self._client is None:
                 return False
-            client = self._client
+            client, session = self._client, self._session
         try:
             response = _list_all_tools(
-                lambda params: self._call_with_session_recovery(client, "tools/list", params, timeout=5.0),
+                lambda params: self._call_with_session_recovery(
+                    client, "tools/list", params, timeout=5.0, session=session
+                ),
                 self.mcp_server_id,
             )
         except (OSError, TimeoutError, ClientError) as exc:
@@ -2730,6 +2812,8 @@ class McpServer(AggregateRoot):
         with self._lock:
             if self._state != McpServerState.READY or self._client is not client:
                 return False
+            if self._session is not session:
+                return False  # The renewal listed the tools again, and announced a change (#2528).
             before = self._tools.to_dict()
             self._tools.update_from_list(response.get("result", {}).get("tools", []))
             changed = self._tools.to_dict() != before
@@ -2750,18 +2834,24 @@ class McpServer(AggregateRoot):
             when there was no live client or the listing failed, and the
             catalogue is the one it was.
         """
-        if not self._client or not self._client.is_alive():
+        with self._lock:
+            upstream, session = self._client, self._session
+        if not upstream or not upstream.is_alive():
             return False
 
         try:
-            upstream = self._client
             tools_resp = _list_all_tools(
-                lambda params: self._call_with_session_recovery(upstream, "tools/list", params, timeout=5.0),
+                lambda params: self._call_with_session_recovery(
+                    upstream, "tools/list", params, timeout=5.0, session=session
+                ),
                 self.mcp_server_id,
             )
             if "result" in tools_resp:
                 tool_list = tools_resp.get("result", {}).get("tools", [])
-                self._tools.update_from_list(tool_list)
+                with self._lock:
+                    if self._session is not session:
+                        return True  # A renewal replaced it, from a later listing (#2528).
+                    self._tools.update_from_list(tool_list)
                 return True
         except (OSError, TimeoutError, ClientError) as e:
             logger.warning(f"tool_refresh_failed: {self.mcp_server_id}, error={e}")
@@ -2785,7 +2875,7 @@ class McpServer(AggregateRoot):
                 return False
 
             # Copy client reference for I/O outside lock
-            client = self._client
+            client, session = self._client, self._session
 
         # Phase 2: Perform health check I/O outside lock
         start_time = time.time()
@@ -2799,7 +2889,7 @@ class McpServer(AggregateRoot):
             # probe hit the stale session, failed, and counted against the server
             # until three failures degraded it and a restart reconnected it, minutes
             # after the upstream was back (#1699).
-            response = self._call_with_session_recovery(client, "tools/list", {}, timeout=5.0)
+            response = self._call_with_session_recovery(client, "tools/list", {}, timeout=5.0, session=session)
             if "error" in response:
                 check_error = Exception(response["error"].get("message", "unknown"))
                 check_error_type = _rpc_error_type(response["error"])

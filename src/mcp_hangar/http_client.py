@@ -692,6 +692,19 @@ class _RelayedStream(httpx.SyncByteStream):
         self._stream.close()
 
 
+class _TransportSession:
+    """One MCP session with the upstream, and its ``Mcp-Session-Id`` once the upstream names one.
+
+    A session is replaced whole and never given another session's id, so a call
+    that holds one cannot be carried by the next (#2528).
+    """
+
+    __slots__ = ("id",)
+
+    def __init__(self) -> None:
+        self.id: str | None = None
+
+
 def _standard_headers(method: str, sent: Mapping[str, Any]) -> dict[str, str]:
     """The SEP-2243 standard headers of one POST, taken from the body it carries (#2011).
 
@@ -711,6 +724,17 @@ def _standard_headers(method: str, sent: Mapping[str, Any]) -> dict[str, str]:
     if name_key is not None and isinstance(name := sent.get(name_key), str):
         headers[MCP_NAME_HEADER] = encode_header_value(name)
     return headers
+
+
+def _session_terminated() -> dict[str, Any]:
+    """The answer to a call whose session is gone, which the domain renews the session on."""
+    return {
+        "error": {
+            "code": SESSION_TERMINATED_CODE,
+            "message": "Session terminated",
+            "data": {"reason": SESSION_TERMINATED_REASON},
+        }
+    }
 
 
 def _http_error(response: httpx.Response) -> dict[str, Any]:
@@ -752,6 +776,10 @@ class HttpClient:
     #: upstream that answers it with 2026-07-28 is spoken to statelessly.
     #: A class attribute, read with ``is True``, so a test double is not probed.
     probes_server_discover = True
+
+    #: `call` takes the *session* it is for, and a call for a session this
+    #: client no longer has is not sent (#2528). Read with ``is True``, as above.
+    binds_calls_to_session = True
 
     def __init__(
         self,
@@ -828,7 +856,7 @@ class HttpClient:
         # when ``stateless_upstream`` is set. NOTE: this transport session id is
         # unrelated to the audit/correlation ``CallerIdentity.session_id`` used
         # by compliance exporters, which is untouched by SEP-2567.
-        self._mcp_session_id: str | None = None
+        self._session = _TransportSession()
 
         #: Each tool's ``inputSchema`` as the upstream's last ``tools/list``
         #: served it (#2011): the schema its ``Mcp-Param-*`` headers are built
@@ -854,6 +882,19 @@ class HttpClient:
             endpoint=self._endpoint,
             auth_type=self._auth_config.auth_type.value,
         )
+
+    @property
+    def session(self) -> object:
+        """The session this client has now, to hand to `call` as it is."""
+        return self._session
+
+    @property
+    def _mcp_session_id(self) -> str | None:
+        return self._session.id
+
+    @_mcp_session_id.setter
+    def _mcp_session_id(self, session_id: str | None) -> None:
+        self._session.id = session_id
 
     def _parse_endpoint(self, endpoint: str) -> tuple[str, str, int, str]:
         """Parse endpoint URL into components."""
@@ -1047,7 +1088,11 @@ class HttpClient:
         raise ClientError("retry_loop_exhausted")
 
     def _outbound_carriers(
-        self, method: str, params: dict[str, Any] | None, mirrored: dict[str, str] | None = None
+        self,
+        method: str,
+        params: dict[str, Any] | None,
+        mirrored: dict[str, str] | None = None,
+        session: _TransportSession | None = None,
     ) -> tuple[dict[str, Any], dict[str, str]]:
         """Fresh params and headers for one send, both carrying the current trace context.
 
@@ -1059,7 +1104,8 @@ class HttpClient:
 
         The headers also carry the SEP-2243 standard headers, read from the
         params actually sent (#2011): see `_standard_headers`, and the
-        *mirrored* ``Mcp-Param-*`` headers of a ``tools/call``.
+        *mirrored* ``Mcp-Param-*`` headers of a ``tools/call``. The session is
+        *session*, or the one this client has now.
         """
         sent = inject_protocol_meta(params or {}, modern_envelope=self.modern_envelope, method=method)
         headers = _standard_headers(method, sent)
@@ -1081,12 +1127,13 @@ class HttpClient:
             # the caller nor trace context put anything in it.
             if not sent["_meta"]:
                 del sent["_meta"]
-            if not self._http_config.stateless_upstream and self._mcp_session_id:
+            session_id = (session or self._session).id
+            if not self._http_config.stateless_upstream and session_id:
                 # DEPRECATED (SEP-2567): only echo the transport Mcp-Session-Id for a
                 # legacy session-based upstream that established one. A modern
                 # connection has no session; declaring the upstream stateless keeps
-                # _mcp_session_id None, so this is skipped either way.
-                headers["Mcp-Session-Id"] = self._mcp_session_id
+                # the session's id None, so this is skipped either way.
+                headers["Mcp-Session-Id"] = session_id
         return sent, headers
 
     def _post_stream_relay(self, sent: Mapping[str, Any], mcp_server_label: str) -> _PostStreamRelay | None:
@@ -1097,6 +1144,51 @@ class HttpClient:
         if on_message is None or isinstance(token, bool) or not isinstance(token, (str, int)):
             return None
         return _PostStreamRelay(token, lambda msg, size: self._hand_on(msg, on_message, mcp_server_label, size))
+
+    def _name_session(self, session: _TransportSession, response: httpx.Response) -> None:
+        """Keep the id the upstream gave the *session* its answer came on.
+
+        DEPRECATED (SEP-2567): only for backward-compat with legacy session-based
+        upstreams. Stateless upstreams do not return this header, and declaring
+        the upstream stateless suppresses capture entirely so no session is ever
+        tracked. A late answer on an earlier session names that one, not this.
+        """
+        if self._http_config.stateless_upstream or self.modern_envelope or session is not self._session:
+            return
+        session_id = response.headers.get("Mcp-Session-Id")
+        if session_id:
+            session.id = session_id
+
+    def _drop_session(self, session: _TransportSession, request_id: str, method: str) -> None:
+        """Stop using the *session* a request was answered 404 on.
+
+        It no longer exists upstream -- typically because the upstream process
+        restarted. Streamable HTTP answers a request carrying an unknown
+        Mcp-Session-Id with 404, and the resolution is to establish a new
+        session rather than keep presenting the dead one.
+
+        Nothing did that. The id was captured once and never cleared, 404 is not
+        in `retry_status_codes`, and the caller saw an opaque "HTTP error: 404".
+        So every call after an upstream restart failed, forever, while
+        /health/ready still reported the gateway healthy -- it recovered only
+        when the gateway itself was restarted (#651).
+
+        Dropping the session here is half the fix; the other half is the
+        re-handshake, which lives in the domain layer because only it knows how
+        to `initialize`. Only the session the request was sent on is dropped:
+        another call may have renewed it while this one was on its way (#2528).
+        """
+        if session is self._session:
+            self._session = _TransportSession()
+        label = self._mcp_server_id or self._host
+        logger.warning(
+            "http_client_session_terminated",
+            request_id=request_id,
+            mcp_server=label,
+            method=method,
+            session_id=session.id,
+        )
+        prometheus_metrics.HTTP_ERRORS_TOTAL.inc(mcp_server=label, error_type="session_terminated")
 
     def _learn_tools(self, params: Mapping[str, Any] | None, answer: Mapping[str, Any]) -> None:
         """Keep each tool's ``inputSchema`` from a ``tools/list`` answer (#2011).
@@ -1155,8 +1247,15 @@ class HttpClient:
         method: str,
         params: dict[str, Any],
         timeout: float | None = None,
+        *,
+        session: object | None = None,
     ) -> dict[str, Any]:
         """Synchronous RPC call over HTTP; see `_call`.
+
+        *session* is the `session` the call is for. Once the client has another,
+        the call is answered as the upstream answers a session it lost, and is
+        not sent (#2528). Without one the call goes on whatever session there
+        is. ``initialize`` always starts a new one.
 
         A ``tools/list`` answer is also where this client learns each tool's
         schema, for the ``Mcp-Param-*`` headers of its calls (#2011).
@@ -1164,8 +1263,11 @@ class HttpClient:
         # Before the CLIENT span: a refused call sends nothing (#2011). The
         # arguments are the ones sent; only `_meta` is added to the params.
         mirrored = self._param_headers(params) if method == "tools/call" else None
-        answer = self._call(method, params, timeout, mirrored)
-        if method == "tools/list":
+        if method == "initialize":
+            self._session = _TransportSession()
+        held = session if isinstance(session, _TransportSession) else self._session
+        answer = self._call(method, params, timeout, mirrored, held)
+        if method == "tools/list" and held is self._session:
             self._learn_tools(params, answer)
         return answer
 
@@ -1175,6 +1277,7 @@ class HttpClient:
         params: dict[str, Any],
         timeout: float | None,
         mirrored: dict[str, str] | None,
+        session: _TransportSession,
     ) -> dict[str, Any]:
         """
         Synchronous RPC call over HTTP.
@@ -1184,6 +1287,7 @@ class HttpClient:
             params: Method parameters
             timeout: Request timeout in seconds. If None, uses configured read_timeout.
             mirrored: The ``Mcp-Param-*`` headers of a ``tools/call``, or None.
+            session: The session the request is sent on.
 
         Returns:
             Response dictionary with either 'result' or 'error' key
@@ -1222,7 +1326,13 @@ class HttpClient:
             # this one. It stays open until the answer is classified, so a
             # failure read from the response ends it in ERROR too (#1277).
             with upstream_call_span(method, params) as span:
-                sent_params, extra_headers = self._outbound_carriers(method, params, mirrored)
+                sent_params, extra_headers = self._outbound_carriers(method, params, mirrored, session)
+                if session is not self._session:
+                    # Asked after the carriers are built: a new session can also
+                    # change the era, which decides whether they name a session.
+                    answer = _session_terminated()
+                    record_upstream_outcome(span, answer)
+                    return answer
                 request_body = {"jsonrpc": "2.0", "id": request_id, "method": method, "params": sent_params}
                 prometheus_metrics.record_message_sent(mcp_server_label, method, len(json.dumps(request_body).encode()))
                 self._served.peer_spki = None
@@ -1241,14 +1351,7 @@ class HttpClient:
                 duration_ms = duration_s * 1000
                 status_code = str(response.status_code)
 
-                # DEPRECATED (SEP-2567): capture the transport session id ONLY for
-                # backward-compat with legacy session-based upstreams. Stateless
-                # upstreams do not return this header, and declaring the upstream
-                # stateless suppresses capture entirely so no session is ever tracked.
-                if not self._http_config.stateless_upstream and not self.modern_envelope:
-                    session_id = response.headers.get("Mcp-Session-Id")
-                    if session_id:
-                        self._mcp_session_id = session_id
+                self._name_session(session, response)
 
                 # Record HTTP request metrics
                 prometheus_metrics.HTTP_REQUESTS_TOTAL.inc(
@@ -1274,43 +1377,10 @@ class HttpClient:
                     duration_ms=duration_ms,
                 )
 
-                if response.status_code == 404 and self._mcp_session_id is not None:
-                    # The session this client holds no longer exists upstream --
-                    # typically because the upstream process restarted. Streamable
-                    # HTTP answers a request carrying an unknown Mcp-Session-Id with
-                    # 404, and the resolution is to establish a new session rather
-                    # than keep presenting the dead one.
-                    #
-                    # Nothing did that. The id was captured once and never cleared,
-                    # 404 is not in `retry_status_codes`, and the caller saw an
-                    # opaque "HTTP error: 404". So every call after an upstream
-                    # restart failed, forever, while /health/ready still reported the
-                    # gateway healthy -- it recovered only when the gateway itself
-                    # was restarted (#651).
-                    #
-                    # Dropping the id here is half the fix; the other half is the
-                    # re-handshake, which lives in the domain layer because only it
-                    # knows how to `initialize`.
-                    dead_session = self._mcp_session_id
-                    self._mcp_session_id = None
-                    logger.warning(
-                        "http_client_session_terminated",
-                        request_id=request_id,
-                        mcp_server=mcp_server_label,
-                        method=method,
-                        session_id=dead_session,
-                    )
-                    prometheus_metrics.HTTP_ERRORS_TOTAL.inc(
-                        mcp_server=mcp_server_label, error_type="session_terminated"
-                    )
+                if response.status_code == 404 and session.id is not None:
+                    self._drop_session(session, request_id, method)
                     record_upstream_outcome(span, http_status=response.status_code)
-                    return {
-                        "error": {
-                            "code": SESSION_TERMINATED_CODE,
-                            "message": "Session terminated",
-                            "data": {"reason": SESSION_TERMINATED_REASON},
-                        }
-                    }
+                    return _session_terminated()
 
                 if response.status_code >= 400:
                     prometheus_metrics.HTTP_ERRORS_TOTAL.inc(
