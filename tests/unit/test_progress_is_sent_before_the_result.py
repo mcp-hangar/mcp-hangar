@@ -119,6 +119,8 @@ async def test_a_cancelled_request_ends_the_wait(monkeypatch: pytest.MonkeyPatch
     request.cancel()
     with pytest.raises(asyncio.CancelledError):
         await asyncio.wait_for(request, timeout=10)
-    await asyncio.sleep(0)
+    async with asyncio.timeout(10):
+        while len(call.log) < 3:
+            await asyncio.sleep(0.01)
 
     assert call.log == ["cancelled"] * 3
