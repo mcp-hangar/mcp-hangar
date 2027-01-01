@@ -21,8 +21,9 @@ import pytest
 
 from mcp_hangar.domain.discovery.discovery_source import DiscoverySource
 from mcp_hangar.domain.value_objects.discovery import DiscoveryMode
-from mcp_hangar.infrastructure.discovery import registry
+from mcp_hangar.infrastructure.discovery import kubernetes_source, registry
 from mcp_hangar.infrastructure.discovery.registry import (
+    InvalidDiscoverySourceListError,
     UnknownDiscoveryModeError,
     UnknownDiscoverySourceError,
     available_source_types,
@@ -161,3 +162,35 @@ class TestDiscoveryModeParsing:
 
         with pytest.raises(UnknownDiscoveryModeError):
             bootstrap_discovery.create_discovery_orchestrator(config)
+
+
+LISTS = [
+    ("docker", "allowed_mount_paths"),
+    ("kubernetes", "allowed_namespaces"),
+    ("kubernetes", "denied_namespaces"),
+]
+
+
+class TestAListThatIsNotOneRefuses:
+    @pytest.mark.parametrize("value", ["/srv/canary", "", {"/srv": 1}, 5, False, [""], [" "], [5], [None]])
+    @pytest.mark.parametrize(("source_type", "key"), LISTS)
+    def test_the_factory_names_the_key_and_not_the_value(self, source_type, key, value):
+        with pytest.raises(InvalidDiscoverySourceListError, match=key) as refused:
+            create_source(source_type, {"in_cluster": False, key: value})
+        assert "canary" not in str(refused.value)
+
+    @pytest.mark.parametrize("value", [None, [], ["/srv/mcp"]])
+    @pytest.mark.parametrize(("source_type", "key"), LISTS)
+    def test_a_list_or_nothing_is_taken(self, monkeypatch, source_type, key, value):
+        # Built without its client library, as in CI's core install.
+        monkeypatch.setattr(kubernetes_source, "KUBERNETES_AVAILABLE", True)
+        create_source(source_type, {"in_cluster": False, key: value})
+
+    def test_the_boot_refuses_instead_of_running_without_the_source(self, monkeypatch):
+        runtime = SimpleNamespace(repository=SimpleNamespace(get_all_ids=lambda: []))
+        monkeypatch.setattr(bootstrap_discovery, "get_runtime", lambda: runtime)
+        monkeypatch.setattr(bootstrap_discovery, "_runtime_event_bus", lambda: None)
+        sources = [{"type": "docker", "allowed_mount_paths": "/srv/mcp"}]
+
+        with pytest.raises(InvalidDiscoverySourceListError):
+            bootstrap_discovery.create_discovery_orchestrator({"discovery": {"enabled": True, "sources": sources}})
