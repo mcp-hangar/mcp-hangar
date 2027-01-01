@@ -63,6 +63,7 @@ class ImportReport:
     """What one import did, server by server."""
 
     imported: list[Imported] = field(default_factory=list)
+    already_configured: list[tuple[str, str]] = field(default_factory=list)
     not_imported: list[NotImported] = field(default_factory=list)
     #: Entries stage 1 could not read, passed through so one summary names them all.
     problems: list[EntryProblem] = field(default_factory=list)
@@ -121,6 +122,9 @@ def import_client_servers(
         for server in source.servers:
             key = source.client.key
             entry = hangar_entry(server)
+            if (key, server.name) not in skip and _same_server(servers.get(server.name), entry):
+                report.already_configured.append((key, server.name))
+                continue
             reason = _refusal(server.name, key, entry, skip, servers, candidates)
             if reason is not None:
                 if reason:  # "" is the same server again, from a second client: nothing to say
@@ -173,6 +177,25 @@ def colliding_tools(config: dict[str, Any]) -> dict[str, list[str]]:
             if tool not in withdrawn.get(server, []):
                 servers_of.setdefault(tool, []).append(server)
     return {tool: servers for tool, servers in servers_of.items() if len(servers) > 1}
+
+
+def _same_server(spec: Any, entry: dict[str, Any]) -> bool:
+    """Compare the connection the client uses, leaving Hangar's policy alone."""
+    if not isinstance(spec, dict) or spec.get("mode") != entry["mode"]:
+        return False
+    if entry["mode"] == "remote":
+        http = spec.get("http") or {}
+        if not isinstance(http, dict):
+            return False
+        return (spec.get("endpoint"), http.get("headers", {})) == (
+            entry["endpoint"],
+            entry.get("http", {}).get("headers", {}),
+        )
+    return (spec.get("command"), spec.get("args", []), spec.get("env", {})) == (
+        entry["command"],
+        entry.get("args", []),
+        entry.get("env", {}),
+    )
 
 
 def _refusal(

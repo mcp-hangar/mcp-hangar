@@ -20,6 +20,7 @@ from typing import Any
 import pytest
 
 from mcp_hangar.domain.discovery.discovery_source import DiscoverySource
+from mcp_hangar.domain.exceptions import ConfigurationError
 from mcp_hangar.domain.value_objects.discovery import DiscoveryMode
 from mcp_hangar.infrastructure.discovery import kubernetes_source, registry
 from mcp_hangar.infrastructure.discovery.registry import (
@@ -192,5 +193,5 @@ class TestAListThatIsNotOneRefuses:
         monkeypatch.setattr(bootstrap_discovery, "_runtime_event_bus", lambda: None)
         sources = [{"type": "docker", "allowed_mount_paths": "/srv/mcp"}]
 
-        with pytest.raises(InvalidDiscoverySourceListError):
+        with pytest.raises(ConfigurationError, match=r"discovery\.sources\.0\.allowed_mount_paths"):
             bootstrap_discovery.create_discovery_orchestrator({"discovery": {"enabled": True, "sources": sources}})

@@ -434,7 +434,7 @@ class TestTheBuilderWritesOnlyKeysTheGatewayReads:
         monkeypatch.setattr(HangarConfig, "to_dict", old_shape)
         builder = HangarConfig().add_mcp_server("math", command=["python"])
 
-        with pytest.raises(ConfigurationError, match=r"discovery has unknown key\(s\) \['docker'\]"):
+        with pytest.raises(ConfigurationError, match=r"discovery.docker: unknown key"):
             builder.build()
         # A refused build leaves the builder open, so the caller can fix it.
         builder.add_mcp_server("other", command=["python"])
