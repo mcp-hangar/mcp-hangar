@@ -10,7 +10,7 @@ from ...domain.model import McpServer
 from ...domain.security.hot_load_trust import hot_load_trust
 from ...infrastructure.installers import npx_installer, runtime_availability, uvx_installer
 from ...logging_config import get_logger
-from ..config import StoredServerPolicies
+from ..config import StoredServerPolicies, typed_config
 from ..state import get_runtime, get_runtime_mcp_servers
 from .logs import LogBuffers
 
@@ -45,8 +45,8 @@ def init_hot_loading(
     Returns:
         Tuple of (LoadMcpServerHandler, UnloadMcpServerHandler) or (None, None) if disabled.
     """
-    hot_loading_config = config.get("hot_loading", {})
-    if not hot_loading_config.get("enabled", True):
+    section = typed_config(config).hot_loading
+    if not section.enabled:
         logger.info("hot_loading_disabled")
         return None, None
 
@@ -54,8 +54,8 @@ def init_hot_loading(
         from ...infrastructure.registry import RegistryCache, RegistryClient
 
         # Read config values
-        registry_config = hot_loading_config.get("registry", {})
-        cache_config = hot_loading_config.get("cache", {})
+        registry_config = section.registry
+        cache_config = section.cache
 
         # Create cache with config
         cache = RegistryCache(

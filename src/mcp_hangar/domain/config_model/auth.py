@@ -12,19 +12,13 @@ from pydantic_core import ErrorDetails, InitErrorDetails, PydanticCustomError
 
 from ..contracts.authorization import validate_role_scope
 from .base import RefusingModel
-from .fields import Boolean, FrozenList, FrozenMap, Secret, reads_as
+from .fields import Boolean, FrozenList, FrozenMap, NonBlank, Secret, reads_as
 
 #: The most clock drift a token's exp/iat/nbf may be forgiven. Past five minutes the
 #: leeway stops absorbing drift and starts extending every token's lifetime.
 MAX_CLOCK_SKEW_LEEWAY_SECONDS = 300
 
 STORAGE_DRIVERS = ("event_sourcing", "memory", "postgres", "postgresql", "sqlite")
-
-
-def _not_blank(text: str) -> str:
-    if not text.strip():
-        raise ValueError("must not be blank")
-    return text
 
 
 def _driver(name: str) -> str:
@@ -47,7 +41,6 @@ def _tenants(raw: Any) -> Any:
     return raw
 
 
-NonBlank = Annotated[str, AfterValidator(_not_blank)]
 Count = Annotated[int, Field(ge=0), reads_as(int)]
 Positive = Annotated[int, Field(gt=0), reads_as(int)]
 

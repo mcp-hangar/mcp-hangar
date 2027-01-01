@@ -24,7 +24,7 @@ import asyncio
 import functools
 import threading
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import Any, TypeVar
 
 import anyio.to_thread
@@ -33,6 +33,7 @@ from mcp_hangar._sdk_compat import Context, FastMCP, make_mcp_error
 
 from ....application.services.interceptor_registry import build_validator_pipeline
 from ....context import get_identity_context, identity_context_var, param_headers_unchecked
+from ....domain.config_model import PayloadSizeBlock
 from ....domain.contracts.authorization import AuthorizationResult
 from ....domain.exceptions import AccessDeniedError
 from ....domain.value_objects.identity import IdentityContext
@@ -78,28 +79,22 @@ _T = TypeVar("_T")
 _executor = BatchExecutor()
 
 
-def configure_interceptors(validator_specs: list[dict[str, Any]] | None = None) -> None:
+def configure_interceptors(validator_specs: Sequence[PayloadSizeBlock] = ()) -> None:
     """Rebuild the global executor with an opt-in interceptor configuration.
 
     Called at startup after config load, and again by every reload (#1424):
     a batch already running finishes on the executor it started on. Off by
-    default: an empty or absent ``validator_specs`` yields an empty
+    default: an empty ``validator_specs`` yields an empty
     ValidatorPipeline, so no validators run and behavior is unchanged.
 
     Args:
-        validator_specs: The parsed ``interceptors.validators`` list (each item
-            a dict with a ``type`` key + per-type params), or ``None`` to
-            register no validators.
-
-    Raises:
-        ValueError: If a spec names an unknown validator type (see
-            :func:`build_validator_pipeline`).
+        validator_specs: The checked ``interceptors.validators``.
     """
     global _executor
     _executor = BatchExecutor(validator_pipeline=build_validator_pipeline(validator_specs))
     logger.info(
         "interceptors_configured",
-        validator_count=len(validator_specs) if validator_specs else 0,
+        validator_count=len(validator_specs),
     )
 
 

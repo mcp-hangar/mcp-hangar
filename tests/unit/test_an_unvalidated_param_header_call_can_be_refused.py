@@ -20,11 +20,11 @@ import anyio
 import pytest
 
 from mcp_hangar.context import PARAM_VALIDATION_STATE_ATTR
+from mcp_hangar.domain.config_model import build_config_model
 from mcp_hangar.domain.exceptions import ConfigurationError
 from mcp_hangar.domain.value_objects.security import Principal, PrincipalId, PrincipalType
 from mcp_hangar.fastmcp_server import flat_tool_projection
 from mcp_hangar.server.config import _init_param_validation_from_config
-from mcp_hangar.server.config_schema import validate_config
 from mcp_hangar.tasks_wire import HEADER_MISMATCH
 
 MODERN = "2026-07-28"
@@ -148,10 +148,10 @@ class TestTheConfigSurface:
     def test_a_non_boolean_refuses_to_start(self) -> None:
         """Quietly resolving `required: "yes"` to off hands an operator the
         permissive behaviour while their config file says otherwise."""
-        with pytest.raises(ConfigurationError, match="must be a boolean"):
+        with pytest.raises(ConfigurationError, match="headers.param_validation.required: must be true or false"):
             _init_param_validation_from_config({"headers": {"param_validation": {"required": "yes"}}})
 
     def test_the_section_is_known_to_the_schema(self) -> None:
-        """A section nothing reads is the failure `validate_config` exists to catch."""
-        assert validate_config({"headers": {"param_validation": {"required": True}}}) == []
-        assert validate_config({"headers": {"param_validationn": {}}}) != []
+        """A section nothing reads is the failure the model exists to catch."""
+        assert build_config_model({"headers": {"param_validation": {"required": True}}}).problems == ()
+        assert build_config_model({"headers": {"param_validationn": {}}}).problems != ()

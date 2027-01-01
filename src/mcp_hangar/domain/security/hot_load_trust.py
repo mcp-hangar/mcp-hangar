@@ -3,7 +3,7 @@
 A registry entry is written by whoever published it. It names the server, the
 package to run and the environment variables it wants, and none of that is the
 gateway's decision. This is: the `hot_loading` keys of `config.yaml` below,
-checked by `parse_hot_load_trust` and put in force by `set_hot_load_trust`,
+checked by the configuration model and put in force by `set_hot_load_trust`,
 at startup and on every reload. The load handler asks `hot_load_trust()` once
 per load, so a reload that narrows a list applies to the next load.
 
@@ -54,10 +54,6 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from types import MappingProxyType
-
-from .input_validator import is_env_var_name
-
-_SECRETS_KEYS = frozenset({"allow"})
 
 #: What a server loaded from the registry takes from the gateway's environment
 #: whatever the configuration says: what a process, `uvx` and `npx` need to
@@ -122,117 +118,12 @@ class HotLoadTrust:
         return self.secrets_allow.get(server_name, frozenset())
 
 
-def parse_hot_load_trust(section: object) -> HotLoadTrust:
-    """Check the `hot_loading` section's trust keys and return them, or refuse them.
-
-    Fails closed: a value of the wrong shape, or a variable name that could not
-    be an environment variable, is a ValueError naming the key, not an entry
-    skipped.
-    """
-    if section is None:
-        return HotLoadTrust()
-    if not isinstance(section, dict):
-        raise ValueError(f"hot_loading must be a mapping, got {type(section).__name__}")
-    return HotLoadTrust(
-        trusted_namespaces=_parse_trusted_namespaces(section.get("trusted_namespaces")),
-        allow_force_unverified=_parse_allow_force_unverified(section.get("allow_force_unverified")),
-        inherit_env=_parse_inherit_env(section.get("inherit_env")),
-        secrets_allow=_parse_secrets_allow(section.get("secrets")),
-    )
-
-
-def _parse_inherit_env(values: object) -> frozenset[str]:
-    """Environment variable names, or absent."""
-    if values is None:
-        return frozenset()
-    if not isinstance(values, list):
-        raise ValueError(f"hot_loading.inherit_env must be a list of variable names, got {type(values).__name__}")
-    for value in values:
-        if not is_env_var_name(value):
-            raise ValueError(f"hot_loading.inherit_env entry {value!r} is not an environment variable name")
-    return frozenset(values)
-
-
-def _parse_allow_force_unverified(value: object) -> bool:
-    """A bool, or absent. `"false"` is a string, and a non-empty string is truthy: refused, not read."""
-    if value is None:
-        return False
-    if not isinstance(value, bool):
-        raise ValueError(f"hot_loading.allow_force_unverified must be true or false, got {value!r}")
-    return value
-
-
-def _parse_trusted_namespaces(values: object) -> tuple[str, ...]:
-    """The namespaces, each ending in `/`. Refuses what would trust more than it names."""
-    if values is None:
-        return ()
-    if not isinstance(values, list):
-        raise ValueError(f"hot_loading.trusted_namespaces must be a list of namespaces, got {type(values).__name__}")
-    namespaces: list[str] = []
-    for value in values:
-        if not isinstance(value, str):
-            raise ValueError(f"hot_loading.trusted_namespaces entry {value!r} is not a string")
-        namespace = value if value.endswith("/") else f"{value}/"
-        head = namespace[:-1]
-        if not head or head != head.strip() or any(c.isspace() for c in head) or "*" in head or "//" in namespace:
-            raise ValueError(
-                f"hot_loading.trusted_namespaces entry {value!r} is not a namespace: write the registry "
-                "name prefix to trust, such as 'io.github.acme/'. Nothing is matched by pattern, and an "
-                "empty prefix would trust every entry"
-            )
-        namespaces.append(namespace)
-    return tuple(namespaces)
-
-
-def _parse_secrets_allow(secrets: object) -> Mapping[str, frozenset[str]]:
-    if secrets is None:
-        return MappingProxyType({})
-    if not isinstance(secrets, dict):
-        raise ValueError(f"hot_loading.secrets must be a mapping, got {type(secrets).__name__}")
-    unknown = sorted(set(secrets) - _SECRETS_KEYS, key=str)
-    if unknown:
-        raise ValueError(f"hot_loading.secrets has unknown key(s) {unknown}; allowed keys: {sorted(_SECRETS_KEYS)}")
-    allow = secrets.get("allow")
-    if allow is None:
-        return MappingProxyType({})
-    if not isinstance(allow, dict):
-        raise ValueError(
-            "hot_loading.secrets.allow must map a server's registry name to a list of variable names, "
-            f"got {type(allow).__name__}"
-        )
-    parsed: dict[str, frozenset[str]] = {}
-    folded: dict[str, str] = {}
-    for server, names in allow.items():
-        if not isinstance(server, str) or not server.strip():
-            raise ValueError(f"hot_loading.secrets.allow key {server!r} is not a server's registry name")
-        if not isinstance(names, list):
-            raise ValueError(
-                f"hot_loading.secrets.allow[{server!r}] must be a list of variable names, got {type(names).__name__}"
-            )
-        for name in names:
-            if not is_env_var_name(name):
-                raise ValueError(
-                    f"hot_loading.secrets.allow[{server!r}] entry {name!r} is not an environment variable name"
-                )
-        # A server's secret files live under its registry name, and on a
-        # case-insensitive filesystem two keys that differ only in case would
-        # read one directory.
-        clash = folded.setdefault(server.casefold(), server)
-        if clash != server:
-            raise ValueError(
-                f"hot_loading.secrets.allow keys {clash!r} and {server!r} differ only in case; their secret "
-                "files would share one directory on a case-insensitive filesystem. Keep one of them"
-            )
-        parsed[server] = frozenset(names)
-    return MappingProxyType(parsed)
-
-
 #: The trust in force. Replaced whole by `set_hot_load_trust`.
 _hot_load_trust = HotLoadTrust()
 
 
 def set_hot_load_trust(trust: HotLoadTrust) -> None:
-    """Replace the trust in force. Takes `parse_hot_load_trust`'s result."""
+    """Replace the trust in force. Built from the checked `hot_loading` section."""
     global _hot_load_trust
     _hot_load_trust = trust
 

@@ -15,6 +15,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, ParamSpec, TypeVar, cast
 
 import yaml
@@ -24,9 +25,9 @@ from ..domain.config_model import BuiltConfig, ConfigPath, HangarConfigModel, bu
 from ..domain.contracts.persistence import StoredGroups, peer_key_name_conflicts
 from ..domain.exceptions import ConfigurationError, ConfigurationUnavailableError
 from ..domain.model import LoadBalancerStrategy, McpServer, McpServerGroup, McpServerMode
-from ..domain.security.hot_load_trust import HotLoadTrust, parse_hot_load_trust, set_hot_load_trust
+from ..domain.security.hot_load_trust import HotLoadTrust, set_hot_load_trust
 from ..domain.security.input_validator import validate_mcp_server_id
-from ..domain.security.ssrf import TrustedNetwork, parse_trusted_networks, set_trusted_networks
+from ..domain.security.ssrf import set_trusted_networks
 from ..domain.services.governance_overlays import swapping
 from ..domain.value_objects.capabilities import McpServerCapabilities
 from ..domain.value_objects.config import MaxConsecutiveFailures
@@ -52,8 +53,7 @@ from .tools.batch.tenant_admission import TenantLimits, configure_tenant_limits
 if TYPE_CHECKING:
     from ..application.read_models.tool_projection import ToolProjectionRegistry
     from ..domain.policies.header_exposure import HeaderExposurePolicy
-    from ..domain.services.tool_access_resolver import PolicyKind, ToolAccessResolver
-    from ..domain.value_objects.ui_resource import UiResourcePolicy
+    from ..domain.services.tool_access_resolver import PolicyKind, ToolAccessResolver, TopologyMode
 
 logger = get_logger(__name__)
 
@@ -2185,7 +2185,7 @@ def _init_topology_mode_from_config(full_config: dict[str, Any]) -> None:
     An ABSENT key still means "egress": a deployment that never opted in must
     not be silently switched to the fail-closed topology by an upgrade.
 
-    An UNRECOGNISED value is a different situation and is now a hard error. An
+    An UNRECOGNISED value is a different situation: the model refuses it. An
     operator who wrote ``mode: front-door`` (hyphen) or ``mode: frontdoor``
     was configuring this deliberately, and quietly resolving their typo to
     ``egress`` hands them the permissive topology while their config file says
@@ -2194,17 +2194,11 @@ def _init_topology_mode_from_config(full_config: dict[str, Any]) -> None:
 
     Args:
         full_config: Full configuration dictionary.
-
-    Raises:
-        ConfigurationError: If tool_access.mode is present but not a valid mode.
     """
     from ..domain.services import get_tool_access_resolver
-    from ..domain.services.tool_access_resolver import configured_topology_mode
 
-    # Parsed where the reload handler parses it too, so a reload compares the
-    # file with the running mode by the same rule startup applied it by. A
-    # reload never changes the mode: it refuses a file that would.
-    mode = configured_topology_mode(full_config)
+    # A reload never changes the mode: it refuses a file that would.
+    mode = typed_config(full_config).tool_access.mode
     get_tool_access_resolver().set_topology_mode(mode)
     logger.debug("tool_access_topology_mode_set", mode=mode)
 
@@ -2232,11 +2226,10 @@ def _init_required_catalogue_from_config(full_config: dict[str, Any]) -> None:
     Raises:
         ConfigurationError: If the block is malformed or names an unknown server.
     """
-    from ..domain.services.tool_access_resolver import configured_topology_mode
     from .catalogue_readiness import configure_required_catalogue, required_catalogue
 
     required = required_catalogue(full_config)
-    if required is not None and configured_topology_mode(full_config) != "front_door":
+    if required is not None and typed_config(full_config).tool_access.mode != "front_door":
         logger.info("required_catalogue_not_applied", reason="egress")
         required = None
     configure_required_catalogue(required)
@@ -2261,38 +2254,20 @@ def _init_param_validation_from_config(full_config: dict[str, Any]) -> None:
     it does not belong beside the per-server ``header_exposure:`` block even
     though the two govern the same SEP.
 
-    An unrecognised value is a hard error for the same reason ``tool_access.mode``
-    is: quietly resolving ``required: "yes"`` to off hands an operator the
-    permissive behaviour while their config file says otherwise.
+    The model refuses an unrecognised value for the same reason it refuses a bad
+    ``tool_access.mode``: quietly resolving ``required: "yes"`` to off hands an
+    operator the permissive behaviour while their config file says otherwise.
 
     Args:
         full_config: Full configuration dictionary.
-
-    Raises:
-        ConfigurationError: If ``required`` is present but not a boolean.
     """
     from ..fastmcp_server.flat_tool_projection import set_param_validation_required
 
-    required = _param_validation_required(full_config)
+    headers = typed_config(full_config).headers
+    required = headers is not None and headers.param_validation.required
     set_param_validation_required(required)
     if required:
         logger.info("param_validation_required_enabled")
-
-
-def _param_validation_required(full_config: dict[str, Any]) -> bool:
-    """``headers.param_validation.required``, checked. Absent means off."""
-    headers_config = full_config.get("headers")
-    block = headers_config.get("param_validation") if isinstance(headers_config, dict) else None
-    raw = block.get("required") if isinstance(block, dict) else None
-
-    if raw is None:
-        return False
-    if not isinstance(raw, bool):
-        raise ConfigurationError(
-            f"Invalid headers.param_validation.required {raw!r}. It must be a boolean; "
-            "omit the key entirely to keep serving calls whose Mcp-Param-* headers could not be validated."
-        )
-    return raw
 
 
 def _init_resource_links_from_config(full_config: dict[str, Any]) -> None:
@@ -2336,9 +2311,6 @@ def _init_ui_resources_from_config(full_config: dict[str, Any]) -> None:
     mandates it, and ``UiResourcePolicy.require_consent`` is not read from the
     file (ADR-024).
 
-    An unparseable entry is warn-skipped rather than fatal, which leaves that
-    tenant denied: the failure of this block cannot open the surface it guards.
-
     The policies are replaced on the process guard rather than on a new guard,
     so the consent gate bootstrap attaches survives a reload; and an absent
     block replaces them with none, so deleting it and reloading restores the
@@ -2348,41 +2320,16 @@ def _init_ui_resources_from_config(full_config: dict[str, Any]) -> None:
         full_config: Full configuration dictionary.
     """
     from ..domain.services.ui_resource_guard import get_ui_resource_guard
-
-    get_ui_resource_guard().replace_policies(_ui_resource_policies(full_config))
-
-
-def _ui_resource_policies(full_config: dict[str, Any]) -> "dict[str, UiResourcePolicy]":
-    """Each tenant's ``ui://`` policy from the ``ui_resources`` block; none when it is absent."""
     from ..domain.value_objects.ui_resource import UiResourcePolicy
 
-    ui_config = full_config.get("ui_resources")
-    tenants_config = ui_config.get("tenants") if isinstance(ui_config, dict) else None
-    if not isinstance(tenants_config, dict):
-        return {}
-
-    policies: dict[str, UiResourcePolicy] = {}
-    for tenant_id, spec in tenants_config.items():
-        if not isinstance(spec, dict):
-            logger.warning("invalid_ui_resource_policy", tenant_id=tenant_id, reason="not a mapping")
-            continue
-        raw_allowlist = spec.get("allowlist", [])
-        if not isinstance(raw_allowlist, list) or not all(isinstance(entry, str) and entry for entry in raw_allowlist):
-            logger.warning("invalid_ui_resource_policy", tenant_id=tenant_id, reason="allowlist must be a list of str")
-            continue
-        csp = spec.get("csp")
-        try:
-            policy = (
-                UiResourcePolicy(allowlist=frozenset(raw_allowlist), csp=csp)
-                if isinstance(csp, str) and csp
-                else UiResourcePolicy(allowlist=frozenset(raw_allowlist))
-            )
-        except (TypeError, ValueError) as e:
-            logger.warning("invalid_ui_resource_policy", tenant_id=tenant_id, error=str(e))
-            continue
-        policies[str(tenant_id)] = policy
-        logger.debug("ui_resource_policy_set", tenant_id=tenant_id, allowlist_size=len(policy.allowlist))
-    return policies
+    section = typed_config(full_config).ui_resources
+    by_tenant = {
+        tenant: UiResourcePolicy(allowlist=frozenset(entry.allowlist), csp=entry.csp)
+        for tenant, entry in (section.tenants if section else {}).items()
+    }
+    get_ui_resource_guard().replace_policies(by_tenant)
+    for tenant, policy in by_tenant.items():
+        logger.debug("ui_resource_policy_set", tenant_id=tenant, allowlist_size=len(policy.allowlist))
 
 
 def _init_concurrency_from_config(full_config: dict[str, Any]) -> None:
@@ -2468,23 +2415,11 @@ def _init_ssrf_from_config(full_config: dict[str, Any]) -> None:
     so a reload that narrows the list refuses the next connection; an absent
     section trusts nothing.
     """
-    networks = _trusted_networks(full_config)
+    section = typed_config(full_config).ssrf
+    networks = section.trusted_networks if section else ()
     set_trusted_networks(networks)
     if networks:
         logger.info("ssrf_trusted_networks_configured", networks=[str(n) for n in networks])
-
-
-def _trusted_networks(full_config: dict[str, Any]) -> tuple[TrustedNetwork, ...]:
-    """The checked ``ssrf.trusted_networks``, empty when there is none."""
-    section = full_config.get("ssrf")
-    if section is None:
-        return ()
-    if not isinstance(section, dict):
-        raise ConfigurationError(f"ssrf must be a mapping, got {type(section).__name__}")
-    try:
-        return parse_trusted_networks(section.get("trusted_networks"))
-    except ValueError as e:
-        raise ConfigurationError(str(e)) from e
 
 
 def _init_hot_load_trust_from_config(full_config: dict[str, Any]) -> None:
@@ -2510,7 +2445,13 @@ def _init_hot_load_trust_from_config(full_config: dict[str, Any]) -> None:
     server: none of its tools are listed there, and `hangar_load` says so in its
     answer (#2100).
     """
-    trust = _hot_load_trust(full_config)
+    section = typed_config(full_config).hot_loading
+    trust = HotLoadTrust(
+        trusted_namespaces=section.trusted_namespaces,
+        allow_force_unverified=section.allow_force_unverified,
+        inherit_env=frozenset(section.inherit_env),
+        secrets_allow=MappingProxyType({server: frozenset(names) for server, names in section.secrets.allow.items()}),
+    )
     set_hot_load_trust(trust)
     if trust.trusted_namespaces:
         logger.info("hot_loading_trusted_namespaces_configured", namespaces=list(trust.trusted_namespaces))
@@ -2518,14 +2459,6 @@ def _init_hot_load_trust_from_config(full_config: dict[str, Any]) -> None:
         logger.warning("hot_loading_force_unverified_allowed")
     if trust.secrets_allow:
         logger.info("hot_loading_secrets_allowlist_configured", servers=sorted(trust.secrets_allow))
-
-
-def _hot_load_trust(full_config: dict[str, Any]) -> HotLoadTrust:
-    """The checked trust keys of ``hot_loading``, the default when there are none."""
-    try:
-        return parse_hot_load_trust(full_config.get("hot_loading"))
-    except ValueError as e:
-        raise ConfigurationError(str(e)) from e
 
 
 def _init_interceptors_from_config(full_config: dict[str, Any]) -> None:
@@ -2541,17 +2474,8 @@ def _init_interceptors_from_config(full_config: dict[str, Any]) -> None:
     """
     from .tools.batch import configure_interceptors
 
-    configure_interceptors(_validator_specs(full_config))
-
-
-def _validator_specs(full_config: dict[str, Any]) -> list[dict[str, Any]] | None:
-    """The ``interceptors.validators`` list, or None when there is none."""
-    interceptors_config = full_config.get("interceptors")
-    if isinstance(interceptors_config, dict):
-        raw = interceptors_config.get("validators")
-        if isinstance(raw, list):
-            return raw
-    return None
+    section = typed_config(full_config).interceptors
+    configure_interceptors(section.validators if section else ())
 
 
 def _init_response_limit_from_config(full_config: dict[str, Any]) -> None:
@@ -2648,12 +2572,10 @@ def _check_flat_projection(full_config: dict[str, Any]) -> None:
     Raises:
         ConfigurationError: Naming the server and the missing or contradictory key.
     """
-    from ..domain.services.tool_access_resolver import configured_topology_mode
-
     servers = full_config.get("mcp_servers")
     if not isinstance(servers, dict):
         return
-    front_door = configured_topology_mode(full_config) == "front_door"
+    front_door = typed_config(full_config).tool_access.mode == "front_door"
     for scope_id, spec in servers.items():
         if not isinstance(spec, dict):
             continue
@@ -2732,27 +2654,16 @@ def check_process_config(full_config: dict[str, Any]) -> None:
     Raises:
         ConfigurationError: Naming the section that is wrong.
     """
-    from ..application.services.interceptor_registry import build_validator_pipeline
-    from ..domain.services.tool_access_resolver import configured_topology_mode
     from .catalogue_readiness import required_catalogue
 
     typed_config(full_config)  # a plain dict is checked here; a loaded one was when it was loaded
-    configured_topology_mode(full_config)
     required_catalogue(full_config)
     _auth_section(full_config)
-    _param_validation_required(full_config)
     _max_response_bytes(full_config)
-    _ui_resource_policies(full_config)
-    _trusted_networks(full_config)
-    _hot_load_trust(full_config)
     try:
         _concurrency_limits(full_config)
     except (TypeError, ValueError) as e:
         raise ConfigurationError(f"Invalid concurrency limit in mcp_servers: {e}") from e
-    try:
-        build_validator_pipeline(_validator_specs(full_config))
-    except (TypeError, ValueError) as e:
-        raise ConfigurationError(f"Invalid interceptors.validators: {e}") from e
     _check_flat_projection(full_config)
 
 
@@ -2792,6 +2703,10 @@ class ServerConfigLoader(IConfigLoader):
             Parsed configuration as a dictionary.
         """
         return load_config_from_file(path)
+
+    def topology_mode(self, full_config: dict[str, Any]) -> "TopologyMode":
+        """`tool_access.mode` of a loaded configuration."""
+        return typed_config(full_config).tool_access.mode
 
     def check_process_config(self, full_config: dict[str, Any]) -> None:
         """Refuse a configuration whose process-wide sections cannot be applied."""
