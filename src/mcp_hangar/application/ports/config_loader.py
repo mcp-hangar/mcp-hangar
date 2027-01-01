@@ -7,6 +7,8 @@ without importing from server.config (which is in the server layer).
 from abc import ABC, abstractmethod
 from typing import Any, Protocol
 
+from ...domain.services.tool_access_resolver import TopologyMode
+
 
 class PreparedServers(Protocol):
     """A configuration's servers, groups and governance, built and checked, and not in force yet.
@@ -56,6 +58,10 @@ class IConfigLoader(ABC):
         Raises:
             ConfigurationError: If the file cannot be read or parsed.
         """
+
+    @abstractmethod
+    def topology_mode(self, full_config: dict[str, Any]) -> TopologyMode:
+        """The `tool_access.mode` that *full_config*, as `load_from_file` returned it, asks for."""
 
     @abstractmethod
     def check_process_config(self, full_config: dict[str, Any]) -> None:

@@ -13,8 +13,8 @@ from mcp_hangar.domain.exceptions import ConfigurationError
 from mcp_hangar.domain.security import ssrf
 from mcp_hangar.domain.security.ssrf import (
     SsrfBlocked,
-    parse_trusted_networks,
     set_trusted_networks,
+    trusted_network,
     trusted_networks,
     validate_no_ssrf,
 )
@@ -41,15 +41,17 @@ def _resolving(*ips: str):
 
 
 def _trust(*cidrs: str) -> None:
-    set_trusted_networks(parse_trusted_networks(list(cidrs)))
+    set_trusted_networks(tuple(map(trusted_network, cidrs)))
 
 
 class TestParse:
     def test_absent_trusts_nothing(self):
-        assert parse_trusted_networks(None) == ()
+        apply_process_config({})
+        assert trusted_networks() == ()
 
     def test_networks_are_parsed(self):
-        assert parse_trusted_networks([SERVICE_RANGE, "fd00:10:96::/112"]) == (
+        _trust(SERVICE_RANGE, "fd00:10:96::/112")
+        assert trusted_networks() == (
             ipaddress.ip_network(SERVICE_RANGE),
             ipaddress.ip_network("fd00:10:96::/112"),
         )
@@ -74,8 +76,8 @@ class TestParse:
         ],
     )
     def test_refused(self, value):
-        with pytest.raises(ValueError, match="ssrf.trusted_networks"):
-            parse_trusted_networks(value)
+        with pytest.raises(ConfigurationError, match="ssrf.trusted_networks"):
+            check_process_config({"ssrf": {"trusted_networks": value}})
 
 
 class TestPolicy:

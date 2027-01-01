@@ -17,9 +17,9 @@ from mcp_hangar.domain.security import ssrf
 from mcp_hangar.domain.security.ssrf import (
     SsrfBlocked,
     endpoint_is_a_literal_the_strict_policy_refuses,
-    parse_trusted_networks,
     resolve_validated_addresses,
     set_trusted_networks,
+    trusted_network,
     validate_no_ssrf,
 )
 from mcp_hangar.domain.value_objects.provenance import Provenance
@@ -67,7 +67,7 @@ def test_the_neighbouring_public_addresses_still_pass(address: str) -> None:
 
 
 def test_a_trusted_network_lets_the_deployment_register_in_it() -> None:
-    set_trusted_networks(parse_trusted_networks(["fd00:10:96::/112", "100.64.0.0/10"]))
+    set_trusted_networks(tuple(map(trusted_network, ["fd00:10:96::/112", "100.64.0.0/10"])))
     with _resolving("fd00:10:96::a"):
         assert resolve_validated_addresses("https://svc.example/mcp") == ["fd00:10:96::a"]
     with _resolving("100.64.3.4"):

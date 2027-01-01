@@ -31,7 +31,7 @@ refused private range passes when it lies in one of those networks -- the
 in-cluster Services the Kubernetes operator registers, say. It is set with the
 other process-wide sections at startup and on reload, read by both checks above,
 so narrowing it revokes the next connection; and it can never cover loopback or
-the always-refused ranges, which `parse_trusted_networks` refuses outright.
+the always-refused ranges, which `trusted_network` refuses outright.
 """
 
 from __future__ import annotations
@@ -97,38 +97,31 @@ class SsrfBlocked(ValueError):
     """An endpoint was refused. Subclasses ValueError, which callers catch."""
 
 
-def parse_trusted_networks(values: object) -> tuple[TrustedNetwork, ...]:
-    """Check `ssrf.trusted_networks` and return it as networks, or refuse it.
+def trusted_network(entry: object) -> TrustedNetwork:
+    """Check one `ssrf.trusted_networks` entry and return it as a network, or refuse it.
 
-    Fails closed: a value that is not a list of CIDR strings, a CIDR with host
-    bits set (`10.96.0.1/12` -- probably not the network that was meant), or a
-    network that overlaps loopback or an always-refused range (which `/0` does)
-    is a ValueError naming the entry, not an entry skipped.
+    Fails closed: anything but a CIDR string, a CIDR with host bits set
+    (`10.96.0.1/12` -- probably not the network that was meant), or a network
+    that overlaps loopback or an always-refused range (which `/0` does) is a
+    ValueError, not an entry skipped.
     """
-    if values is None:
-        return ()
-    if not isinstance(values, list):
-        raise ValueError(f"ssrf.trusted_networks must be a list of CIDRs, got {type(values).__name__}")
-    networks: list[TrustedNetwork] = []
-    for value in values:
-        if not isinstance(value, str):
-            raise ValueError(f"ssrf.trusted_networks entry {value!r} is not a CIDR string")
-        try:
-            network = ipaddress.ip_network(value.strip(), strict=True)
-        except ValueError as e:
-            raise ValueError(f"ssrf.trusted_networks entry {value!r} is not a network: {e}") from e
-        for never in _NEVER_TRUSTED_NETWORKS:
-            if network.version == never.version and network.overlaps(never):
-                raise ValueError(
-                    f"ssrf.trusted_networks entry {value!r} overlaps {never}, which is never trusted "
-                    f"(loopback, link-local and the cloud metadata endpoint, the unspecified address)"
-                )
-        networks.append(network)
-    return tuple(networks)
+    if not isinstance(entry, str):
+        raise ValueError(f"must be a CIDR string, got {type(entry).__name__}")
+    try:
+        network = ipaddress.ip_network(entry.strip(), strict=True)
+    except ValueError:
+        raise ValueError("is not a network: write a CIDR with no host bits set, such as '10.96.0.0/12'") from None
+    for never in _NEVER_TRUSTED_NETWORKS:
+        if network.version == never.version and network.overlaps(never):
+            raise ValueError(
+                f"overlaps {never}, which is never trusted "
+                "(loopback, link-local and the cloud metadata endpoint, the unspecified address)"
+            )
+    return network
 
 
 def set_trusted_networks(networks: tuple[TrustedNetwork, ...]) -> None:
-    """Replace the trusted networks. Takes `parse_trusted_networks`'s result."""
+    """Replace the trusted networks. Takes what `trusted_network` checked."""
     global _trusted_networks
     _trusted_networks = tuple(networks)
 

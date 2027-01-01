@@ -200,7 +200,7 @@ APPLIED: dict[str, Any] = {
 def _reset_process_settings() -> None:
     """Put back what the configuration sets process-wide, so a boot cannot inherit it."""
     get_tool_access_resolver().reset()
-    batch.configure_interceptors(None)
+    batch.configure_interceptors()
     configure_tenant_limits({})
     set_param_validation_required(False)
     resource_link_read_through.set_max_links_per_tenant(resource_link_read_through.DEFAULT_MAX_LINKS_PER_TENANT)
@@ -377,35 +377,19 @@ class TestTheSchemaCheck:
         assert str(from_dict.value).splitlines()[0] == "Invalid configuration in config_dict:"
         assert str(from_dict.value).splitlines()[1:] == str(from_file.value).splitlines()[1:]
 
-    #: `tool_access.rules` was in the schema and never read (#1422). It is named
-    #: as removed, on a dict as on a file.
+    #: `tool_access.rules` was in the schema and never read (#1422). It is refused
+    #: as removed, on a dict as on a file, whatever the strict setting (#2437).
     RULES: dict[str, Any] = {
         "mcp_servers": {SERVER: _front_door_server()},
         "config_reload": {"enabled": False},
         "tool_access": {"mode": "front_door", "rules": [{"deny": ["divide"]}]},
     }
-    NEVER_READ = "tool_access.rules was never read and was removed"
 
-    def test_tool_access_rules_is_named_alike_on_both_paths(self, boot, tmp_path) -> None:
-        with capture_logs() as logs:
+    def test_tool_access_rules_is_refused_as_removed_on_both_paths(self, boot, tmp_path) -> None:
+        never_read = "tool_access.rules: was never read and was removed"
+        with pytest.raises(ConfigSchemaError, match=never_read):
             boot(config_path=_write(tmp_path, self.RULES))
-        from_file = [entry["detail"] for entry in logs if entry["event"] == "unknown_config_key"]
-
-        with capture_logs() as logs:
-            boot(config_dict=self.RULES)
-        from_dict = [entry["detail"] for entry in logs if entry["event"] == "unknown_config_key"]
-
-        assert len(from_dict) == 1 and from_dict[0].startswith(self.NEVER_READ)
-        assert from_dict == from_file
-        # The mode beside it still applies.
-        assert get_tool_access_resolver().topology_mode == "front_door"
-
-    def test_strict_mode_refuses_tool_access_rules_on_both_paths(self, boot, tmp_path, monkeypatch) -> None:
-        monkeypatch.setenv("HANGAR_CONFIG_STRICT", "1")
-
-        with pytest.raises(ConfigSchemaError, match=self.NEVER_READ):
-            boot(config_path=_write(tmp_path, self.RULES))
-        with pytest.raises(ConfigSchemaError, match=self.NEVER_READ):
+        with pytest.raises(ConfigSchemaError, match=never_read):
             boot(config_dict=self.RULES)
 
     def test_tool_access_without_rules_is_clean_on_a_dict(self, boot, monkeypatch) -> None:

@@ -21,6 +21,15 @@ def _yaml_boolean(raw: Any) -> Any:
 #: Refuses anything but a YAML boolean: readers tested truthiness, so `"false"` read as true.
 Boolean = Annotated[bool, BeforeValidator(_yaml_boolean)]
 
+
+def _not_blank(text: str) -> str:
+    if not text.strip():
+        raise ValueError("must not be blank")
+    return text
+
+
+NonBlank = Annotated[str, AfterValidator(_not_blank)]
+
 #: A credential. Its repr, its dump and its problems never show the value.
 Secret = SecretStr
 

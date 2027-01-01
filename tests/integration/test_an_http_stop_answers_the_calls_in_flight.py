@@ -70,7 +70,9 @@ class Gateway:
         return self.upstream_log.read_text().splitlines() if self.upstream_log.exists() else []
 
 
-def _start(tmp_path: Path, bound_s: int | None, *, front_door: bool = False) -> Gateway:
+def _start(
+    tmp_path: Path, bound_s: int | None, *, front_door: bool = False, others: dict[str, list[str]] | None = None
+) -> Gateway:
     upstream_log = tmp_path / "upstream.log"
     http_section = f"http:\n  graceful_shutdown_timeout_s: {bound_s}\n" if bound_s is not None else ""
     if front_door:  # the mode that serves the `list_changed` GET stream
@@ -83,7 +85,8 @@ def _start(tmp_path: Path, bound_s: int | None, *, front_door: bool = False) -> 
         "    mode: subprocess\n"
         f"    command: {json.dumps([sys.executable, str(_PROVIDER), str(upstream_log)])}\n"
         f"{flat}"
-        "event_store:\n"
+        + "".join(f"  {name}:\n    command: {json.dumps(command)}\n" for name, command in (others or {}).items())
+        + "event_store:\n"
         "  driver: memory\n" + http_section
     )
     log = tmp_path / "hangar.log"
@@ -328,3 +331,31 @@ def test_an_open_listen_stream_does_not_lengthen_a_bounded_stop(tmp_path: Path, 
 
     assert exited_after < bound_s + 1.5
     assert "http_shutdown_abandoned_calls" not in gateway.log.read_text()
+
+
+def test_servers_that_ignore_the_end_of_their_input_share_one_wait(tmp_path: Path, gateways: list[Gateway]) -> None:
+    # Each gets 0.5 s to exit once its input ended (#2509). They are stopped one
+    # after another, so without a shared wait twelve take six seconds.
+    server = tmp_path / "ignores.py"
+    server.write_text(
+        "import json, sys, time\n"
+        "for line in sys.stdin:\n"
+        "    message = json.loads(line)\n"
+        "    version = message.get('params', {}).get('protocolVersion')\n"
+        "    info = {'protocolVersion': version, 'capabilities': {}, 'serverInfo': {'name': 'i', 'version': '1'}}\n"
+        "    result = info if message['method'] == 'initialize' else {'tools': []}\n"
+        "    if 'id' in message:\n"
+        "        print(json.dumps({'jsonrpc': '2.0', 'id': message['id'], 'result': result}), flush=True)\n"
+        "time.sleep(600)\n"
+    )
+    names = [f"ignores-{i}" for i in range(12)]
+    gateway = _start(tmp_path, bound_s=None, others={name: [sys.executable, str(server)] for name in names})
+    gateways.append(gateway)
+    for name in names:
+        started = httpx.post(gateway.url.replace("/mcp", f"/api/mcp_servers/{name}/start"), json={}, timeout=30)
+        assert started.status_code == 200, started.text
+
+    sigterm_at = time.monotonic()
+    gateway.proc.send_signal(signal.SIGTERM)
+
+    assert _exit_after(gateway, sigterm_at, timeout_s=30) < 5

@@ -45,6 +45,7 @@ from ...gc import BackgroundWorker
 from ...infrastructure.saga_manager import SagaManager, get_saga_manager
 from ...logging_config import get_logger
 from ...protocol import HANGAR_SERVER_NAME
+from ...stdio_client import shared_input_end_wait
 from ..config import apply_configuration, load_config, load_configuration, restore_stored_groups, typed_config
 from ..context import get_context, init_context
 from ..state import GROUPS, get_runtime
@@ -163,15 +164,16 @@ class ApplicationContext:
         self.cancel_scheduled_commands()
 
         # Stop all mcp_servers
-        for mcp_server_id, mcp_server in self.runtime.repository.get_all().items():
-            try:
-                mcp_server.stop()
-            except Exception as e:  # noqa: BLE001 -- fault-barrier: shutdown must complete even if individual mcp_server stop fails
-                logger.warning(
-                    "mcp_server_stop_failed",
-                    mcp_server_id=mcp_server_id,
-                    error=str(e),
-                )
+        with shared_input_end_wait():
+            for mcp_server_id, mcp_server in self.runtime.repository.get_all().items():
+                try:
+                    mcp_server.stop()
+                except Exception as e:  # noqa: BLE001 -- fault-barrier: shutdown must complete even if individual mcp_server stop fails
+                    logger.warning(
+                        "mcp_server_stop_failed",
+                        mcp_server_id=mcp_server_id,
+                        error=str(e),
+                    )
 
         # The threads kept for batches of one call (#2347): idle once the
         # servers are stopped, and nothing else would end them before exit.
@@ -371,9 +373,8 @@ def _warn_if_the_declared_roles_bind_nothing(full_config: dict[str, Any], princi
     """
     from mcp_hangar.auth.config import parse_auth_config
 
-    tool_access = full_config.get("tool_access")
-    mode = tool_access.get("mode", "egress") if isinstance(tool_access, dict) else "egress"
-    if parse_auth_config(typed_config(full_config).auth).enabled or mode == "front_door":
+    model = typed_config(full_config)
+    if parse_auth_config(model.auth).enabled or model.tool_access.mode == "front_door":
         return
     logger.warning(
         "stdio_principal_roles_not_enforced",
