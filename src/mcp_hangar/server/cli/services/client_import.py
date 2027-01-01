@@ -63,6 +63,7 @@ class ImportReport:
     """What one import did, server by server."""
 
     imported: list[Imported] = field(default_factory=list)
+    #: `(client_key, name)` of each other entry for a server Hangar has, from an earlier run or this one.
     already_configured: list[tuple[str, str]] = field(default_factory=list)
     not_imported: list[NotImported] = field(default_factory=list)
     #: Entries stage 1 could not read, passed through so one summary names them all.
@@ -117,6 +118,7 @@ def import_client_servers(
     servers: dict[str, Any] = dict(existing.get("mcp_servers") or {})
 
     candidates: dict[str, tuple[str, dict[str, Any]]] = {}
+    also_in: dict[str, list[str]] = {}  # by server, the other clients that list the same entry
     for source in sources:
         report.problems.extend(source.problems)
         for server in source.servers:
@@ -127,8 +129,10 @@ def import_client_servers(
                 continue
             reason = _refusal(server.name, key, entry, skip, servers, candidates)
             if reason is not None:
-                if reason:  # "" is the same server again, from a second client: nothing to say
+                if reason:
                     report.not_imported.append(NotImported(server.name, key, reason))
+                else:  # the same server again: it goes the way of the first one
+                    also_in.setdefault(server.name, []).append(key)
                 continue
             candidates[server.name] = (key, entry)
 
@@ -140,8 +144,10 @@ def import_client_servers(
             servers[name] = entry
             observations.append(observation)
             report.imported.append(Imported(name, key, len(observation.digests)))
+            report.already_configured.extend((other, name) for other in also_in.get(name, []))
         else:
-            report.not_imported.append(NotImported(name, key, f"did not start: {observation.error}"))
+            reason = f"did not start: {observation.error}"
+            report.not_imported.extend(NotImported(name, holder, reason) for holder in [key, *also_in.get(name, [])])
 
     if report.imported:
         report.flagged = screen_first_pins({**existing, "mcp_servers": servers}, observed_definitions(observations))

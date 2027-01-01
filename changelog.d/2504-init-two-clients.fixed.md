@@ -1,0 +1,1 @@
+**cli:** `mcp-hangar init` moves a server out of every MCP client that lists it with the same settings. It used to leave the direct entry in all but the first client, so those clients listed the server twice.
