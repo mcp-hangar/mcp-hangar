@@ -42,7 +42,8 @@ print("up", file=sys.stderr, flush=True)
 {body}
 """
 _READS = "for line in sys.stdin: note('request')\nnote('end of input')\n"
-_HANGS = "while True: time.sleep(1)\n"
+# In short steps: a SIGTERM that arrives just before a sleep begins is handled only after it.
+_HANGS = "while True: time.sleep(0.01)\n"
 
 Start = Callable[..., StdioClient]
 

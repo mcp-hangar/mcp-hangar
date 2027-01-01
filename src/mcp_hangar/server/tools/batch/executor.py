@@ -39,7 +39,12 @@ from ....domain.events import (
     ToolCallRefused,
     ToolWithdrawnRejected,
 )
-from ....domain.exceptions import CannotStartMcpServerError, EgressPolicyDeniedError, UpstreamPeerKeyMismatchError
+from ....domain.exceptions import (
+    CannotStartMcpServerError,
+    EgressPolicyDeniedError,
+    ToolDefinitionChangedError,
+    UpstreamPeerKeyMismatchError,
+)
 from ....domain.model.mcp_server import (
     DEAD_NOT_REVIVED_BY_CALLS,
     START_REFUSED_IN_BACKOFF,
@@ -55,8 +60,9 @@ from ....domain.value_objects import DigestEnforcement, DigestPolicy
 from ....domain.value_objects.access import GATE_TOOL_ACCESS, Decision, Target
 from ....domain.value_objects.access import Caller as AccessCaller
 from ....domain.value_objects.identity import IdentityContext
+from ....domain.value_objects.tool_digest import JudgedTool
 from ....domain.value_objects.truncation import ContinuationOwner
-from ....errors import bounded_error_type
+from ....errors import ExpectedRefusal, bounded_error_type
 from ....fastmcp_server.header_verdicts import can_withhold, withholding_verdict
 from ....infrastructure.observability.l7_verdicts import (
     L7Decision,
@@ -144,6 +150,12 @@ _REFUSED_AT_DISPATCH = frozenset(DISPATCH_REFUSALS)
 #: The dispatch refusals the aggregate's L7 policy raises (#1295). Their log line
 #: carries the verdict's bounded fields, not the policy's joined reasons.
 _L7_REFUSALS = frozenset({"EgressPolicyDeniedError", "EgressPolicyApprovalRequiredError"})
+
+
+#: How often one attempt judges the pins again because the definition changed
+#: under it (#2522). Each needs one more change since the last. A tool that
+#: still changes after that is refused, unsent, when a pin of it is in `block`.
+_DEFINITION_CHANGES = 3
 
 
 def _inbound_trace_meta(ctx: Any) -> dict[str, str]:
@@ -776,6 +788,14 @@ def current_answer_refusal(target_server_id: str, tool: str, input_responses: An
     return None
 
 
+class _PinRefusedAtDispatch(ExpectedRefusal):
+    """The process that would run the call serves a definition its pins refuse (#2522)."""
+
+    def __init__(self, refusal: CallResult) -> None:
+        super().__init__(refusal.error_type)
+        self.refusal = refusal
+
+
 @dataclass
 class _CallPipeline:
     """Mutable state threaded through the gates of a single batch call.
@@ -823,6 +843,8 @@ class _CallPipeline:
     #: True when a pin exists but the catalogue was not there to check it
     #: against; the cold start populates it and the gate re-runs (#601).
     digest_pin_deferred: bool = False
+    #: What the pins were last judged on, for the server to hold the call to (#2522).
+    judged: JudgedTool | None = None
     #: True when the header verdict had no schema to judge; re-run after the cold start (#2253).
     header_exposure_deferred: bool = False
     #: True when the target was not READY to judge the tool's definition on; re-run after the cold start.
@@ -2088,6 +2110,12 @@ class BatchExecutor:
             result = self._dispatch(pipeline)
             _observe_call(result, refused_by_gate=False)
             return result
+        except _PinRefusedAtDispatch as e:
+            # The same refusal the gate gives after a start it made itself.
+            _observe_gate("deferred_digest_pin", pipeline, e.refusal)
+            _report_gate_refusal(pipeline, "deferred_digest_pin", e.refusal)
+            _observe_call(e.refusal, refused_by_gate=True)
+            return e.refusal
         finally:
             # On every path: a result, a relayed task handle, an exception. A
             # worker thread cannot be cancelled, so a call its batch gave up on
@@ -2187,6 +2215,7 @@ class BatchExecutor:
                 pipeline.call_start,
                 pipeline.ctx,
                 pipeline.target_server_id,
+                pipeline=pipeline,
             )
 
         relayed = self._relay_upstream_task(pipeline, result)
@@ -2355,8 +2384,8 @@ class BatchExecutor:
             elapsed_ms=elapsed_ms,
         )
 
-    def _enforce_digest_pins(self, p: "_CallPipeline", projection: Any) -> CallResult | None:
-        """Validate *projection* against every pin in ``p.pins()``. The first refusal wins.
+    def _enforce_digest_pins(self, p: "_CallPipeline", definition: Any) -> CallResult | None:
+        """Validate the tool's *definition* against every pin in ``p.pins()``. The first refusal wins.
 
         Usually that is a single pin, the call's own. A call naming a group
         member also carries each pin its groups declare for the tool, and a
@@ -2365,9 +2394,11 @@ class BatchExecutor:
         pin (#1431).
         """
         for scope, pin, policy in p.pins():
-            refusal = self._enforce_digest_pin(p, projection, scope, pin, policy)
+            refusal = self._enforce_digest_pin(p, definition, scope, pin, policy)
             if refusal is not None:
                 return refusal
+        bound = any(pin.upstream is not None for _scope, pin, _policy in p.pins())
+        p.judged = JudgedTool(definition, _upstream_of(p.mcp_server_obj) if bound else None)
         # Bind the pins to the request context, so that if this call returns a task
         # handle, the task's result is held to each of them (#320, ADR-033 §4). Each
         # batch call runs in its own contextvars.copy_context() (see execute()), so
@@ -2377,9 +2408,9 @@ class BatchExecutor:
         return None
 
     def _enforce_digest_pin(
-        self, p: "_CallPipeline", projection: Any, scope: str, pin: Any, policy: DigestPolicy
+        self, p: "_CallPipeline", definition: Any, scope: str, pin: Any, policy: DigestPolicy
     ) -> CallResult | None:
-        """Validate *projection* against the tenant's *pin*; a CallResult means reject.
+        """Validate *definition* against the tenant's *pin*; a CallResult means reject.
 
         *policy* is what *scope*, the id that declared the pin, does with a
         mismatch, read with it. The refusal does not say what changed: that is
@@ -2387,7 +2418,7 @@ class BatchExecutor:
         """
         try:
             digest_result = DigestValidator(policy).validate_tool(
-                projection.schema,
+                definition,
                 p.call.mcp_server,
                 p.call.call_id,
                 tenant_id=p.caller_tenant_id,
@@ -2467,7 +2498,7 @@ class BatchExecutor:
             p.digest_pin_deferred = True
             p.note(Gate.DEFERRED, "catalogue_not_loaded")
             return None
-        return self._enforce_digest_pins(p, p.projection)
+        return self._enforce_digest_pins(p, p.projection.schema)
 
     def _gate_header_exposure(self, p: "_CallPipeline") -> CallResult | None:
         """Refuse a tool the flat projection withholds for its ``x-mcp-header`` annotations (#2253).
@@ -2677,7 +2708,7 @@ class BatchExecutor:
                     pins[-1][1] if pins else None,
                     p.proj_registry,
                     p.caller_tenant_id,
-                    lambda projection, _pin: self._enforce_digest_pins(p, projection),
+                    lambda projection, _pin: self._enforce_digest_pins(p, projection.schema),
                     group_id=p.call.mcp_server if p.is_group else None,
                     target_server_id=p.target_server_id,
                 )
@@ -2805,10 +2836,32 @@ class BatchExecutor:
                 record_handled_failure(cs_span, e)
                 refusal = p.refuse(f"Failed to start mcp_server: {e}", "McpServerStartError")
                 return self._report_refusal(p, refusal, cause=e)
+        if p.judged is not None:
+            # The pins were judged on what an earlier process served. Judge
+            # them again if the one started now serves something else (#2522).
+            started = p.reresolve_projection()
+            p.digest_pin_deferred = started is None or started.schema != p.judged.definition
         return None
 
+    def _judge_what_is_served(self, p: "_CallPipeline", definition: Any) -> None:
+        """Judge the pins on the *definition* the server refused to run the call on (#2522).
+
+        The server was started, or listed again, after the last pin gate. Nothing
+        was sent yet. Returns when the pins let the call through, with
+        ``p.judged`` set for the next try.
+
+        Raises:
+            _PinRefusedAtDispatch: A pin refuses it.
+        """
+        p.gate_note = None
+        # A reload may have replaced the server since its target was resolved.
+        p.mcp_server_obj = p.ctx.get_mcp_server(p.target_server_id) or p.mcp_server_obj
+        refusal = self._enforce_digest_pins(p, definition)
+        if refusal is not None:
+            raise _PinRefusedAtDispatch(refusal)
+
     def _gate_deferred_digest_pin(self, p: "_CallPipeline") -> CallResult | None:
-        """Run the pin check the cold start made possible (#601).
+        """Run the pin check the cold start made possible (#601), or made stale (#2522).
 
         The cold start published McpServerStarted, so the tool catalogue exists
         now. Still missing afterwards means the tool never appeared in the
@@ -2821,9 +2874,10 @@ class BatchExecutor:
             return None
         late_projection = p.reresolve_projection()
         if late_projection is not None:
-            return self._enforce_digest_pins(p, late_projection)
+            return self._enforce_digest_pins(p, late_projection.schema)
         if all(policy.enforcement != DigestEnforcement.BLOCK for _scope, _pin, policy in p.pins()):
             p.note(Gate.ALLOW, "digest_unverifiable")
+            p.judged = JudgedTool({})
             return None
         p.note(Gate.DENY, "digest_unverifiable")
         # debug: the refusal is reported by `batch_call_refused`.
@@ -3007,6 +3061,8 @@ class BatchExecutor:
         call_start: float,
         ctx: Any,
         target_server_id: str | None = None,
+        *,
+        pipeline: "_CallPipeline",
     ) -> CallResult:
         """Perform the tool invocation, optionally with retries.
 
@@ -3020,9 +3076,13 @@ class BatchExecutor:
             effective_timeout: Timeout for this call.
             call_start: Monotonic time when the call started.
             ctx: Application context.
+            pipeline: The call's state, for its pins.
 
         Returns:
             CallResult for this call.
+
+        Raises:
+            _PinRefusedAtDispatch: The server started since the gates, and a pin refuses what it serves now.
         """
 
         # Define the invocation operation for retry
@@ -3047,6 +3107,18 @@ class BatchExecutor:
 
         def do_invoke() -> dict[str, Any]:
             attempt_index[0] += 1
+            for _ in range(_DEFINITION_CHANGES):
+                try:
+                    return send()
+                except ToolDefinitionChangedError as changed:
+                    if pipeline.judged is None:
+                        raise
+                    self._judge_what_is_served(pipeline, changed.definition)
+            if all(policy.enforcement != DigestEnforcement.BLOCK for _scope, _pin, policy in pipeline.pins()):
+                pipeline.judged = None  # no pin of this call refuses anything: send it whatever is served
+            return send()
+
+        def send() -> dict[str, Any]:
             with tracer.start_as_current_span("command.send.InvokeToolCommand") as cmd_span:
                 cmd_span.set_attribute(McpServer.ID, call.mcp_server)
                 cmd_span.set_attribute(Route.BACKEND, dispatch_server_id)
@@ -3067,6 +3139,7 @@ class BatchExecutor:
                     # keyed on the group and not the member (#1594).
                     logical_target=call.mcp_server,
                     upstream_input=mutated_upstream_input,
+                    judged=pipeline.judged,
                 )
                 l7_holder[0] = L7VerdictHolder()
                 with holding_l7_verdict(l7_holder[0]):
@@ -3102,6 +3175,8 @@ class BatchExecutor:
             if retry_result.success:
                 result = retry_result.result
             else:
+                if isinstance(retry_result.final_error, _PinRefusedAtDispatch):
+                    raise retry_result.final_error
                 # All retries exhausted
                 elapsed_ms = (time.perf_counter() - call_start) * 1000
                 error_type = type(retry_result.final_error).__name__ if retry_result.final_error else "UnknownError"
@@ -3134,6 +3209,8 @@ class BatchExecutor:
             # No retry - direct execution
             try:
                 result = do_invoke()
+            except _PinRefusedAtDispatch:
+                raise
             except Exception as e:  # noqa: BLE001 -- fault-barrier: tool invocation failure must return error result, not crash batch
                 elapsed_ms = (time.perf_counter() - call_start) * 1000
                 error_type = type(e).__name__

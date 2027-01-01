@@ -524,7 +524,7 @@ class TestATaskIsReverifiedInTheFormOfItsPin:
         pipeline = Mock(gate_note=None, proj_registry=registry)
         pipeline.pins.return_value = ((SERVER, pin, registry.pin_policy(SERVER, pin, None)),)
         pipeline.call.mcp_server, pipeline.call.tool = SERVER, TOOL
-        assert BatchExecutor()._enforce_digest_pins(pipeline, registry.resolve(SERVER, TOOL)) is None
+        assert BatchExecutor()._enforce_digest_pins(pipeline, registry.resolve(SERVER, TOOL).schema) is None
 
     @pytest.mark.parametrize("form", list(PinForm))
     def test_an_unchanged_tool_passes(self, registry: ToolProjectionRegistry, form: PinForm) -> None:
