@@ -22,8 +22,9 @@ import pytest
 
 # How long a thread that was told to stop gets to finish before it counts as
 # leaked. A closed HTTP client's GET-stream thread, for one, notices only after
-# the reconnect backoff it is sleeping through.
-GRACE_S = 5.0
+# the reconnect backoff it is sleeping through. An AnyIO worker thread, since
+# anyio 4.17.0, ends only after 10 seconds without work, so the grace is longer.
+GRACE_S = 15.0
 
 
 def _describe(thread: threading.Thread) -> str:

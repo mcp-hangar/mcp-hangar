@@ -1,0 +1,1 @@
+**cli:** `mcp-hangar init` names the servers Claude Code keeps for the current project only, which is where `claude mcp add` puts a server by default, and says how to move one behind Hangar. They used to stay outside Hangar without a word. `init` no longer adds the starter servers when the project has servers of this kind.

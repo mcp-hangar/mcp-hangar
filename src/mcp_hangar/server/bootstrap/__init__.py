@@ -181,6 +181,12 @@ class ApplicationContext:
 
         release_idle_lone_call_threads()
 
+        # The refused calls still waiting to be recorded, while the event store
+        # and the audit export can take them (#2517).
+        from ...fastmcp_server import withheld_calls
+
+        withheld_calls.flush()
+
         # Shutdown observability (tracing, audit export)
         shutdown_observability()
 
