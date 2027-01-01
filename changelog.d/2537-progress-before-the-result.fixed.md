@@ -1,0 +1,1 @@
+**core:** on the front door, progress notifications that Hangar received from an upstream before its answer now reach a caller that sent a `progressToken` before the result. Before, the result did not wait for them, so on a busy machine the last ones, or all of them, were dropped. The result waits only for progress already received, never for progress the upstream has yet to send
