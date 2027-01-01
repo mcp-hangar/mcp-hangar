@@ -520,6 +520,7 @@ class TestTheNextSection:
             "server/config_serializer.py",  # the exporter writes `execution` from the limits in force; it reads nothing
             "server/cli/services/client_import.py",  # reads and writes the operator's file as text, before any load
             "server/cli/services/smoke_test.py",
+            "approvals/bootstrap.py",  # finds the plugins whose sub-models the model is built with
             # A server's own `http.headers`, not the section.
             "domain/value_objects/config.py",
             "infrastructure/launchers/http.py",

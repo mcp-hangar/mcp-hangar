@@ -102,9 +102,3 @@ def test_the_reported_keys_pass_strict_validation():
         "discovery": {"lifecycle": {"default_ttl_s": 90}},
     }
     assert validate_config(config) == []
-
-
-def test_the_channel_an_approvals_block_selects_may_carry_its_settings():
-    assert validate_config({"approvals": {"channel": "email", "email": {"to": "ops@example.org"}}}) == []
-    problems = validate_config({"approvals": {"channel": "event_stream", "email": {}}})
-    assert problems and "email" in problems[0]

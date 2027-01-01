@@ -5,8 +5,13 @@ to initialize the approval gate service and wire it into
 the application context.
 """
 
+import importlib.metadata
+from collections.abc import Iterator
 from typing import Any
 
+from pydantic import BaseModel
+
+from mcp_hangar.domain.config_model import ApprovalsBlock, NotLoaded, PluginModels
 from mcp_hangar.logging_config import get_logger
 from mcp_hangar.metrics import APPROVAL_DELIVERIES_TOTAL
 
@@ -19,29 +24,11 @@ from .service import ApprovalGateService
 
 logger = get_logger(__name__)
 
-#: How long a call stays held over stdio unless `approvals.stdio_wait_seconds`
-#: says otherwise. Below the 60 s the MCP TypeScript SDK gives a request by
-#: default, the shortest limit measured; the Python SDK sets none. A client that
-#: times out first takes the refusal with it (ADR-029 s12.4).
-DEFAULT_STDIO_WAIT_SECONDS = 50
-
-
-def stdio_wait_seconds(config: dict | None) -> int:
-    """`approvals.stdio_wait_seconds`, or the default for one that is not a positive whole number.
-
-    The default on a bad value, and not none: a hold with no limit is what this exists to end.
-    """
-    configured = ((config or {}).get("approvals") or {}).get("stdio_wait_seconds", DEFAULT_STDIO_WAIT_SECONDS)
-    if isinstance(configured, bool) or not isinstance(configured, int) or configured <= 0:
-        logger.warning("approval_stdio_wait_invalid", default=DEFAULT_STDIO_WAIT_SECONDS)
-        return DEFAULT_STDIO_WAIT_SECONDS
-    return configured
-
 
 def bootstrap_approvals(
     database: Any,
     event_bus: Any,
-    config: dict | None = None,
+    config: ApprovalsBlock | None = None,
     repository: Any = None,
     *,
     stdio: bool = False,
@@ -52,7 +39,7 @@ def bootstrap_approvals(
         database: Database instance for persistence. Ignored when `repository`
             is supplied.
         event_bus: Event bus for domain event publishing.
-        config: Optional config dict with mcp_hangar.approvals settings.
+        config: The `approvals` section. None delivers nowhere.
         repository: The approval repository from the selected storage backend.
             None means build the SQLite one from `database`, which is the
             compatibility path for a deployment that selected no backend.
@@ -72,7 +59,7 @@ def bootstrap_approvals(
         hold_registry=hold_registry,
         event_bus=event_bus,
         delivery=delivery,
-        wait_limit_seconds=stdio_wait_seconds(config) if stdio else None,
+        wait_limit_seconds=(config or ApprovalsBlock()).stdio_wait_seconds if stdio else None,
     )
 
     logger.info(
@@ -86,8 +73,13 @@ def bootstrap_approvals(
 
 
 #: Entry-point group third-party approval channels register under. An entry
-#: point resolves to a callable taking the channel's config dict and returning
-#: something satisfying the ``ApprovalDelivery`` protocol.
+#: point resolves to a callable taking the channel's settings and returning
+#: something satisfying the ``ApprovalDelivery`` protocol. Its ``config_model``
+#: attribute, a pydantic model class, registers the sub-model of the channel's block:
+#: the callable then gets an instance of it, and an extra key or an invalid value
+#: in the block refuses the configuration (ADR-032 s1). Without one, or with None, it
+#: gets the block as the dict it was, with a warning in 2.x. With anything else there
+#: the plugin does not load.
 DELIVERY_ENTRY_POINT_GROUP = "mcp_hangar.approvals.delivery"
 
 #: Channels core itself provides. Neither reaches outside the process.
@@ -95,9 +87,6 @@ _BUILTIN_DELIVERIES: dict[str, Any] = {
     "event_stream": lambda _config: EventStreamApprovalDelivery(),
     "noop": lambda _config: NoOpApprovalDelivery(),
 }
-
-#: The channel selected when the config names none.
-DEFAULT_CHANNEL = "event_stream"
 
 #: Old channel names that still resolve, and what they resolve to. ``dashboard``
 #: was named after the Hangar Cloud management UI, which was archived with that
@@ -111,28 +100,38 @@ _CHANNEL_ALIASES: dict[str, str] = {
 }
 
 
+def _entry_point(channel: str) -> importlib.metadata.EntryPoint | None:
+    """The entry point installed under *channel*, or None if nothing claims it."""
+    installed = importlib.metadata.entry_points(group=DELIVERY_ENTRY_POINT_GROUP)
+    return next((found for found in installed if found.name == channel), None)
+
+
+def _config_model(factory: Any) -> Any:
+    return getattr(factory, "config_model", None)
+
+
+def _is_model(model: Any) -> bool:
+    return isinstance(model, type) and issubclass(model, BaseModel)
+
+
 def _load_delivery_entry_point(channel: str) -> Any | None:
     """Resolve *channel* from installed packages, or None if nothing claims it."""
-    try:
-        from importlib.metadata import entry_points
-    except ImportError:  # pragma: no cover - importlib.metadata is stdlib on 3.11+
-        logger.debug("importlib_metadata_unavailable", channel=channel)
+    entry_point = _entry_point(channel)
+    if entry_point is None:
         return None
-
-    for entry_point in entry_points(group=DELIVERY_ENTRY_POINT_GROUP):
-        if entry_point.name != channel:
-            continue
-        try:
-            return entry_point.load()
-        except Exception:  # noqa: BLE001 -- a broken plugin must not take the gateway down
-            logger.warning(
-                "approval_delivery_entry_point_failed",
-                channel=channel,
-                entry_point=entry_point.value,
-                exc_info=True,
-            )
-            return None
-    return None
+    try:
+        factory = entry_point.load()
+        if (model := _config_model(factory)) is not None and not _is_model(model):
+            raise TypeError(f"config_model must be a pydantic model class, got {type(model).__name__}")
+        return factory
+    except Exception:  # noqa: BLE001 -- a broken plugin must not take the gateway down
+        logger.warning(
+            "approval_delivery_entry_point_failed",
+            channel=channel,
+            entry_point=entry_point.value,
+            exc_info=True,
+        )
+        return None
 
 
 #: Channels that resolve, but reach nothing outside this process. A gate whose
@@ -148,11 +147,53 @@ def resolve_channel(configured: str) -> str:
     return _CHANNEL_ALIASES.get(configured, configured)
 
 
-def configured_channel(config: dict | None) -> str:
+class _NoSettings(BaseModel):
+    """The block of a channel core provides: it takes no settings."""
+
+
+def _policy_channels(node: Any) -> Iterator[str]:
+    """Every channel an access policy at or under *node* names."""
+    if isinstance(node, dict):
+        if isinstance(channel := node.get("approval_channel"), str):
+            yield channel
+        node = list(node.values())
+    if isinstance(node, list):
+        for item in node:
+            yield from _policy_channels(item)
+
+
+def channel_models(config: dict[str, Any]) -> PluginModels:
+    """The sub-model of every channel `approvals` selects or has a block for, in the document *config*.
+
+    The block of a channel that `approvals.channel` or a policy names and nothing provides is
+    not checked: that channel degrades with a warning (ADR-032 s1). Any other is left out.
+    Loads the entry points it needs, so `mcp-hangar config check` runs the plugins' module code.
+    """
+    models: dict[str, type[BaseModel] | None] = {}
+    section = config.get("approvals")
+    section = section if isinstance(section, dict) else {}
+    used = [section.get("channel"), *_policy_channels(config.get("mcp_servers"))]
+    named = [name for name in [section.get("channel"), *section] if isinstance(name, str)]
+    for name in named:
+        if name in ApprovalsBlock.model_fields:
+            continue
+        channel = resolve_channel(name)
+        if channel in _BUILTIN_DELIVERIES:
+            models[name] = _NoSettings
+        elif _entry_point(channel) is not None:
+            factory = _load_delivery_entry_point(channel)
+            models[name] = NotLoaded if factory is None else _config_model(factory)
+        elif name in used and name in section:
+            logger.warning("approval_channel_not_installed", config_path=f"approvals.{name}", channel=name)
+            models[name] = NotLoaded
+    return models
+
+
+def configured_channel(config: ApprovalsBlock | None) -> str:
     """The globally configured default channel, after alias resolution."""
     if config is None:
         return "noop"
-    return resolve_channel(config.get("approvals", {}).get("channel", DEFAULT_CHANNEL))
+    return resolve_channel(config.channel)
 
 
 def channel_reaches_a_human(channel: str) -> bool:
@@ -170,7 +211,7 @@ def channel_reaches_a_human(channel: str) -> bool:
     return _load_delivery_entry_point(channel) is not None
 
 
-def _build_delivery(config: dict | None) -> Any:
+def _build_delivery(config: ApprovalsBlock | None) -> Any:
     """Select the approval delivery channel.
 
     Core ships ``event_stream`` and ``noop`` and knows no vendors. Anything else
@@ -191,8 +232,7 @@ def _build_delivery(config: dict | None) -> Any:
     if config is None:
         return NoOpApprovalDelivery()
 
-    approvals_config = config.get("approvals", {})
-    configured = approvals_config.get("channel", DEFAULT_CHANNEL)
+    configured = config.channel
     channel = resolve_channel(configured)
     if channel != configured:
         logger.warning(
@@ -201,14 +241,14 @@ def _build_delivery(config: dict | None) -> Any:
             resolved_to=channel,
         )
 
-    return _build_channel(channel, approvals_config, spelled=configured)
+    return _build_channel(channel, config, spelled=configured)
 
 
-def _build_channel(channel: str, approvals_config: dict, *, spelled: str | None = None) -> Any:
+def _build_channel(channel: str, approvals: ApprovalsBlock, *, spelled: str | None = None) -> Any:
     """Build one channel's delivery, degrading to ``noop`` rather than raising."""
     #: An aliased channel keeps reading its old config block, so a rename never
     #: silently drops the settings underneath it.
-    channel_config = approvals_config.get(channel) or approvals_config.get(spelled or channel) or {}
+    channel_config = approvals.settings(channel) or approvals.settings(spelled or channel) or {}
 
     builtin = _BUILTIN_DELIVERIES.get(channel)
     if builtin is not None:
@@ -253,8 +293,8 @@ class ApprovalDeliveryRouter:
     that only exists then would otherwise never be routable.
     """
 
-    def __init__(self, config: dict | None) -> None:
-        self._approvals_config = (config or {}).get("approvals", {}) or {}
+    def __init__(self, config: ApprovalsBlock | None) -> None:
+        self._approvals = config or ApprovalsBlock()
         self._default_channel = configured_channel(config)
         self._deliveries: dict[str, Any] = {self._default_channel: _build_delivery(config)}
 
@@ -272,7 +312,7 @@ class ApprovalDeliveryRouter:
         if existing is not None:
             return existing
 
-        built = _build_channel(resolved, self._approvals_config, spelled=channel)
+        built = _build_channel(resolved, self._approvals, spelled=channel)
         self._deliveries[resolved] = built
         logger.info("approval_delivery_channel_routed", channel=resolved, delivery=type(built).__name__)
         return built

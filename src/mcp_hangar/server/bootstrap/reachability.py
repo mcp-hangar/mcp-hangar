@@ -39,6 +39,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from ...logging_config import get_logger
+from ..config import typed_config
 
 logger = get_logger(__name__)
 
@@ -122,11 +123,8 @@ def _approval_delivery_requirements(config: dict[str, Any], context: Any) -> lis
     if getattr(context, "approval_gate", None) is None:
         return []  # Already the subject of _approval_gate_requirements.
 
-    approvals_config = config.get("approvals")
-    delivery_config = approvals_config.get("delivery", {}) if isinstance(approvals_config, dict) else {}
-    required = bool(delivery_config.get("required", False)) if isinstance(delivery_config, dict) else False
-
-    default_channel = configured_channel(config)
+    approvals = typed_config(config).approvals
+    default_channel = configured_channel(approvals)
     reachable_channels: dict[str, bool] = {}
 
     requirements: list[SubsystemRequirement] = []
@@ -146,7 +144,7 @@ def _approval_delivery_requirements(config: dict[str, Any], context: Any) -> lis
                 subsystem="approval_delivery",
                 required_by=f"tools.approval_list on {scope} (channel {channel!r})",
                 reachable=False,
-                fail_closed=required,
+                fail_closed=approvals.delivery.required,
             )
         )
     return requirements

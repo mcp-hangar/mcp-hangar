@@ -830,7 +830,14 @@ def typed_config(full_config: dict[str, Any]) -> HangarConfigModel:
     """The model *full_config* was loaded with, or one built here for a plain dict."""
     if isinstance(full_config, LoadedConfig):
         return full_config.model
-    return _model_or_refuse(build_config_model(full_config), "the configuration")
+    return _model_or_refuse(build_model(full_config), "the configuration")
+
+
+def build_model(config: dict[str, Any], interpolated: Collection[ConfigPath] = ()) -> BuiltConfig:
+    """Build the model with the sub-models the installed plugins register."""
+    from ..approvals.bootstrap import channel_models
+
+    return build_config_model(config, interpolated=interpolated, channels=channel_models(config))
 
 
 def _model_or_refuse(built: BuiltConfig, source: str) -> HangarConfigModel:
@@ -944,7 +951,7 @@ def _checked_model(config: dict[str, Any], source: str, interpolated: Collection
     change for anyone carrying a stale key, so it gets a release of notice
     rather than arriving in a patch. See `config_schema.py`.
     """
-    built = build_config_model(config, interpolated=interpolated)
+    built = build_model(config, interpolated)
     model = _model_or_refuse(built, source)
     problems = [("unknown_config_key", problem) for problem in validate_config(config)]
     problems += [("unknown_config_key" if p.unknown_key else "invalid_config_value", str(p)) for p in built.problems]

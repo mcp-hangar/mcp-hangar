@@ -1,0 +1,1 @@
+**core:** `approvals` is read from the typed configuration model. An unknown key or an invalid value in it refuses the configuration already in 2.x, naming its path. An approval channel plugin can register the model of its block as `config_model`; the block of one that does not works as before, with a warning.

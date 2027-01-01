@@ -28,19 +28,16 @@ from structlog.testing import capture_logs
 
 from mcp_hangar.approvals.bootstrap import (
     _BUILTIN_DELIVERIES,
-    DEFAULT_CHANNEL,
     DELIVERY_ENTRY_POINT_GROUP,
     _build_delivery,
 )
 from mcp_hangar.approvals.delivery.event_stream import EventStreamApprovalDelivery
 from mcp_hangar.approvals.delivery.noop import NoOpApprovalDelivery
+from mcp_hangar.domain.config_model import ApprovalsBlock
 
 
-def _config(channel: str, **channel_config):
-    cfg = {"approvals": {"channel": channel}}
-    if channel_config:
-        cfg["approvals"][channel] = channel_config
-    return cfg
+def _config(channel: str, **channel_config) -> ApprovalsBlock:
+    return ApprovalsBlock.model_validate({"channel": channel, **({channel: channel_config} if channel_config else {})})
 
 
 class TestBuiltins:
@@ -54,8 +51,8 @@ class TestBuiltins:
         assert isinstance(_build_delivery(None), NoOpApprovalDelivery)
 
     def test_default_channel_is_the_event_stream(self) -> None:
-        assert DEFAULT_CHANNEL == "event_stream"
-        assert isinstance(_build_delivery({"approvals": {}}), EventStreamApprovalDelivery)
+        assert ApprovalsBlock().channel == "event_stream"
+        assert isinstance(_build_delivery(ApprovalsBlock()), EventStreamApprovalDelivery)
 
 
 class TestTheRetiredDashboardName:
@@ -97,7 +94,7 @@ class TestTheRetiredDashboardName:
                 seen.update(config)
 
         with patch.dict(_BUILTIN_DELIVERIES, {"event_stream": _Adapter}):
-            _build_delivery({"approvals": {"channel": "dashboard", "dashboard": {"quiet_hours": "22-06"}}})
+            _build_delivery(_config("dashboard", quiet_hours="22-06"))
 
         assert seen == {"quiet_hours": "22-06"}
 
