@@ -1,16 +1,16 @@
-"""The known-keys schema and the loader agree on a server's keys and discovery's (#1664).
+"""The known-keys schema and the loader agree on a server's keys (#1664).
 
 `config check` and `HANGAR_CONFIG_STRICT=1` refused `network_mode`, `user` and
 `discovery.lifecycle`, which the loader reads, and the approvals block for any
 channel but two. The schema is a hand-kept list beside the code that reads the
 keys, so it drifted. `test_the_config_schema_knows_every_section_that_is_read`
-holds the top-level sections; this holds the two nested sets that drifted.
+holds the top-level sections; this holds the nested set. `discovery`, the other
+one that drifted, is typed since #2437.
 
 Both directions, by reading the loader's source rather than listing keys a
 second time:
 
-* every literal key the loader reads off a server spec, or off the discovery
-  block, is a key the schema knows;
+* every literal key the loader reads off a server spec is a key the schema knows;
 * every key the schema knows is read somewhere in the package, except the ones
   listed in `ACCEPTED_BUT_UNREAD`, each with its reason. A key leaves that list
   when something reads it, and the second test fails until it does.
@@ -21,7 +21,7 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 
-from mcp_hangar.server.config_schema import SECTIONS, SERVER_SPEC_KEYS, validate_config
+from mcp_hangar.server.config_schema import SERVER_SPEC_KEYS, validate_config
 
 _SRC = Path(__file__).resolve().parents[2] / "src" / "mcp_hangar"
 
@@ -76,13 +76,6 @@ def test_every_server_key_the_loader_reads_is_known_to_the_schema():
     )
 
 
-def test_every_discovery_key_the_loader_reads_is_known_to_the_schema():
-    path = _SRC / "application" / "discovery" / "discovery_orchestrator.py"
-    read = _keys_read(path, "from_dict", "data")
-    assert len(read) >= 4, f"the scan stopped matching the loader: {sorted(read)}"
-    assert read - SECTIONS["discovery"] == set(), sorted(read - SECTIONS["discovery"])
-
-
 def _package_text_outside_the_schema() -> str:
     return "\n".join(p.read_text(encoding="utf-8") for p in _SRC.rglob("*.py") if p.name != "config_schema.py")
 
@@ -91,7 +84,7 @@ def test_every_key_the_schema_knows_is_read_somewhere():
     text = _package_text_outside_the_schema()
     dead = {
         key
-        for key in SERVER_SPEC_KEYS | SECTIONS["discovery"]
+        for key in SERVER_SPEC_KEYS
         if f'"{key}"' not in text and f"'{key}'" not in text and key not in ACCEPTED_BUT_UNREAD
     }
     assert not dead, f"the schema accepts these keys and nothing reads them: {sorted(dead)}"
