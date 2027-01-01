@@ -22,6 +22,7 @@ from mcp_hangar.domain.services.ui_resource_guard import get_ui_resource_guard
 from mcp_hangar.domain.value_objects.ui_resource import DEFAULT_UI_CSP, UiResourcePolicy
 from mcp_hangar.fastmcp_server.flat_tool_projection import param_validation_required
 from mcp_hangar.server.bootstrap import hot_loading
+from mcp_hangar.server.cli.commands.config import _problems
 from mcp_hangar.server.config import apply_process_config, load_config_from_file, prepare_config
 from mcp_hangar.server.tools import batch
 from tests._applied_config import undo_applied_configuration
@@ -302,3 +303,22 @@ def test_a_refusal_does_not_quote_the_value(tmp_path: Path, monkeypatch: pytest.
         assert CANARY not in str(refused)
     else:
         pytest.fail(f"{path} took it")
+
+
+@pytest.mark.parametrize(
+    ("section", "value", "named"),
+    [
+        ("tool_access", "front_door", "tool_access: must be a mapping"),
+        ("tool_access", {"mode": "front_door", "typo": 1}, "tool_access.typo"),
+        ("ssrf", {"typo": 1}, "ssrf.typo"),
+    ],
+)
+def test_config_check_guesses_nothing_from_a_refused_section(section: str, value: Any, named: str) -> None:
+    """It went on with the defaults, so it called this front door an egress gateway and advised removing `flat`."""
+    server = {"mode": "subprocess", "command": ["x"], "max_consecutive_failures": 500}
+    server["tool_projection"] = {"flat": ["a"]}
+    document = {"mcp_servers": {"m": server}, "tool_access": {"mode": "front_door"}, section: value}
+    _, refused, _ = _problems(document)
+    assert len(refused) == 2, refused
+    assert named in refused[0]
+    assert "max_consecutive_failures" in refused[1], "what needs no typed section is still reported"

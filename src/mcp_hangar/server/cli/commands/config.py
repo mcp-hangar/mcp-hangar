@@ -34,7 +34,7 @@ from ....server.config_schema import strict_mode, validate_config
 from ..config_path import DEFAULT_RULE_HELP, resolve_config_path
 
 
-def _value_problems(config: dict) -> list[str]:
+def _value_problems(config: dict, model: HangarConfigModel | None) -> list[str]:
     """Values the boot refuses, found without booting (#1733).
 
     `validate_config` reads key names only, so `pin_recheck_interval_s: 2` or
@@ -43,6 +43,9 @@ def _value_problems(config: dict) -> list[str]:
     sections, then the `mcp_servers` section built the way a reload builds it,
     which stages everything and puts nothing in force. A value in an untyped
     section that the loader only warns about and defaults is not reported here.
+
+    Without a *model*, because a typed section is refused, the process-wide check is
+    left out: on defaults it would report what the file does not say.
     """
     problems: list[str] = []
 
@@ -54,7 +57,8 @@ def _value_problems(config: dict) -> list[str]:
                 problems.append(str(exc))
 
     collect(lambda: pin_recheck_interval_s(config), ValueError)
-    collect(lambda: check_process_config(config), ConfigurationError, ValueError)
+    if model is not None:
+        collect(lambda: check_process_config(LoadedConfig(config, model)), ConfigurationError, ValueError)
     servers = config.get("mcp_servers")
     if isinstance(servers, dict):
         for server_id, spec in servers.items():
@@ -69,12 +73,11 @@ class _Problems(NamedTuple):
 
     unknown: list[str]  # keys nothing reads
     unset: dict[str, str]  # by path, the values whose `${VAR}` has no value here
-    refused: list[str]  # what the typed sections refuse
-    values: list[str]  # what the checks after them refuse, which take a refused section as its default
+    refused: list[str]  # every other value the boot refuses
     kept: list[str]  # values 2.x only warns about
 
 
-def _problems(raw: dict) -> _Problems:
+def _find_problems(raw: dict) -> _Problems:
     """What is wrong with *raw*.
 
     `${VAR}` is resolved first, as the boot does, and every unset one is reported.
@@ -90,10 +93,15 @@ def _problems(raw: dict) -> _Problems:
     found = [problem for problem in built.problems if problem.path not in placeholders]
     unknown = validate_config(config) + [str(p) for p in found if p.unknown_key and not p.refuses]
     refused = [str(p) for p in found if p.refuses]
-    values = [] if unresolved else _value_problems(LoadedConfig(config, built.model or HangarConfigModel()))
-    return _Problems(
-        unknown, placeholders, refused, values, [str(p) for p in found if not p.unknown_key and not p.refuses]
-    )
+    if not unresolved:
+        refused += _value_problems(config, built.model)
+    return _Problems(unknown, placeholders, refused, [str(p) for p in found if not p.unknown_key and not p.refuses])
+
+
+def _problems(raw: dict) -> tuple[list[str], list[str], list[str]]:
+    """What `config check` reports: keys nothing reads, values the boot refuses, values 2.x only warns about."""
+    unknown, unset, refused, kept = _find_problems(raw)
+    return unknown, [f"{path}: {message}" for path, message in unset.items()] + refused, kept
 
 
 def startup_problems(raw: dict) -> tuple[list[str], list[str]]:
@@ -101,11 +109,10 @@ def startup_problems(raw: dict) -> tuple[list[str], list[str]]:
 
     The two are apart because the second is about this process's environment, which need
     not be the gateway's. While it is not empty, the first leaves out what `mcp_servers`
-    and the other untyped sections would be refused for. So it does while a typed section
-    is refused: read as its default, a broken `tool_access` would have `flat` removed.
+    and the other untyped sections would be refused for.
     """
-    unknown, unset, refused, values, kept = _problems(raw)
-    return (refused or values) + (unknown + kept if strict_mode() else []), list(unset)
+    unknown, unset, refused, kept = _find_problems(raw)
+    return refused + (unknown + kept if strict_mode() else []), list(unset)
 
 
 app = typer.Typer(name="config", help="Inspect and validate configuration")
@@ -145,8 +152,7 @@ def check_command(
         console.print(f"[red]{path} does not contain a configuration mapping.[/red]")
         raise typer.Exit(2)
 
-    problems, unset, refused, values, kept = _problems(config)
-    value_problems = [f"{at}: {message}" for at, message in unset.items()] + refused + values
+    problems, value_problems, kept = _problems(config)
 
     if not problems and not value_problems and not kept:
         console.print(f"[green]OK[/green] {path}: every key is one Hangar reads and every checked value is accepted.")
