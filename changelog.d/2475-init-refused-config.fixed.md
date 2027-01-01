@@ -1,0 +1,1 @@
+**cli:** `mcp-hangar init` no longer keeps an existing configuration the gateway would refuse. It names each refused key and, with `-y` or when you choose to merge, stops before it changes anything. It used to point your MCP clients at a gateway that did not start.

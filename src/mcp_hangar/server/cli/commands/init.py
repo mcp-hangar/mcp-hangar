@@ -49,6 +49,7 @@ from ..services.client_servers import ClientServers, LocalScope, read_client_ser
 from ..services.init_manifest import restore
 from ..services.mcp_clients import McpClient, client_by_key, detect_clients, write_hangar_entry
 from ..services.pinning import Flagged, describe_cues, describe_withheld, screen_first_pins
+from .config import startup_problems
 
 
 # Existing config handling options
@@ -408,6 +409,32 @@ def _say_colliding_tools(config_path: Path) -> None:
     )
 
 
+def _refusal_of(path: Path, config: dict) -> CLIError | None:
+    """The error to stop with, before anything is written, if a config the gateway refuses is to be kept.
+
+    Its clients would be pointed at a gateway that does not start. An unset `${VAR}` is
+    only said: the gateway may run with an environment this shell does not have.
+    """
+    refused, unset = startup_problems(config)
+    if refused:
+        return CLIError(
+            message=f"The gateway refuses the existing config {escape(str(path))}, so init changed nothing.",
+            reason=escape("\n".join(f"  {problem}" for problem in refused)),
+            suggestions=[
+                "Correct the config, then run [bold]mcp-hangar config check[/bold] on it",
+                "Or run init without -y and choose Backup & Overwrite; --reset replaces it without a backup",
+            ],
+        )
+    if unset:
+        console.print(
+            "[yellow]Not set in this shell: the variables these config values name. "
+            "The gateway needs them to start, and until they are set the config is only checked in part.[/yellow]"
+        )
+        for at in unset:
+            console.print(f"  {escape(at)}")
+    return None
+
+
 def _undo_init(*, force: bool) -> None:
     """Restore the client configs `init` changed (#1771), or say why not."""
     result = restore(force=force)
@@ -572,6 +599,7 @@ def init_command(  # noqa: C901 -- baseline CC=49; split before extending
     config_mgr = ConfigFileManager(effective_config_path)
 
     current: dict = {}
+    refusal: CLIError | None = None
     if config_mgr.exists() and not reset:
         try:
             current = config_mgr.load()
@@ -583,6 +611,10 @@ def init_command(  # noqa: C901 -- baseline CC=49; split before extending
             raise CLIError(
                 message="Expected mappings for config and mcp_servers. --reset replaces the file without a backup."
             )
+        if current:
+            refusal = _refusal_of(effective_config_path, current)
+        if refusal and non_interactive:
+            raise refusal
 
     # Step 1: Detect available runtimes
     deps = detect_dependencies()
@@ -741,7 +773,13 @@ def init_command(  # noqa: C901 -- baseline CC=49; split before extending
             action = ExistingConfigAction.MERGE
         else:
             # Interactive mode: prompt for action
+            if refusal:
+                console.print(
+                    f"  [yellow]The gateway refuses this config, so it cannot be merged:[/yellow]\n{refusal.reason}"
+                )
             action = _prompt_existing_config_action(config_mgr, selected_mcp_servers)
+            if refusal and action == ExistingConfigAction.MERGE:
+                raise refusal
 
         if action == ExistingConfigAction.ABORT:
             console.print("  [yellow]Aborted - existing configuration preserved[/yellow]")
