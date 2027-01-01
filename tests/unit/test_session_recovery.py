@@ -25,11 +25,16 @@ hold a session.
 
 from __future__ import annotations
 
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 from unittest.mock import MagicMock
 
 import httpx
+import pytest
 
+from mcp_hangar.domain.model.session_renewal import SessionRenewal
 from mcp_hangar.http_client import HttpClient
 from mcp_hangar.protocol import SESSION_TERMINATED_CODE, SESSION_TERMINATED_REASON
 
@@ -89,13 +94,94 @@ class TestClientDropsTheDeadSession:
         assert "HTTP error: 404" in response["error"]["message"]
 
 
+class TestACallIsBoundToItsSession:
+    """A call names the session it was checked for, and no other carries it (#2528)."""
+
+    def _client(self, *answers: Any) -> HttpClient:
+        client = HttpClient("http://upstream.invalid/mcp", mcp_server_id="probe")
+        client._mcp_session_id = "old"
+        client._client = MagicMock()
+        client._client.post.side_effect = answers
+        return client
+
+    def test_a_call_for_an_earlier_session_is_not_sent(self) -> None:
+        client = self._client(_FakeResponse(200, {"Mcp-Session-Id": "new"}))
+        old = client.session
+        client.call("initialize", {})
+
+        answer = client.call("tools/call", {"name": "t"}, session=old)
+
+        assert answer["error"]["data"]["reason"] == SESSION_TERMINATED_REASON
+        assert client._client.post.call_count == 1
+
+    @pytest.mark.parametrize("status", [200, 404])
+    def test_a_late_answer_on_an_earlier_session_leaves_the_new_one(self, status: int) -> None:
+        client = self._client()
+
+        def post(_url: str, **sent: Any) -> _FakeResponse:
+            if sent["json"]["method"] == "initialize":
+                assert "Mcp-Session-Id" not in sent["headers"]
+                return _FakeResponse(200, {"Mcp-Session-Id": "new"})
+            assert sent["headers"]["Mcp-Session-Id"] == "old"
+            client.call("initialize", {})  # renewed by another call while this one is on its way
+            return _FakeResponse(status, {"Mcp-Session-Id": "old"})
+
+        client._client.post.side_effect = post
+        client.call("tools/call", {"name": "t"}, session=client.session)
+
+        assert client._mcp_session_id == "new"
+
+
+class TestOneRenewalIsShared:
+    def _shared(self, renew: Any, wait_s: float = 10.0) -> tuple[list[Any], int]:
+        """What two threads get, the second asking while the first one's *renew* runs."""
+        renewal, runs, started, release = SessionRenewal(), [], threading.Event(), threading.Event()
+
+        def run() -> Any:
+            runs.append(1)
+            started.set()
+            assert release.wait(10)
+            return renew()
+
+        def ask(wait: float) -> Any:
+            try:
+                return renewal.run(run, wait)
+            except ValueError as exc:
+                return exc
+
+        with ThreadPoolExecutor(2) as pool:
+            first = pool.submit(ask, wait_s)
+            assert started.wait(10)
+            second = pool.submit(ask, wait_s)
+            if wait_s < 1:
+                second.result(10)
+            else:
+                time.sleep(0.05)  # let it join; one that came later would run its own
+            release.set()
+            return [first.result(10), second.result(10)], len(runs)
+
+    @pytest.mark.parametrize("outcome", [True, False])
+    def test_the_outcome(self, outcome: bool) -> None:
+        assert self._shared(lambda: outcome) == ([outcome, outcome], 1)
+
+    def test_the_exception(self) -> None:
+        failure = ValueError("refused")
+
+        def renew() -> bool:
+            raise failure
+
+        assert self._shared(renew) == ([failure, failure], 1)
+
+    def test_a_caller_does_not_wait_past_its_own_limit(self) -> None:
+        assert self._shared(lambda: True, wait_s=0.01) == ([True, False], 1)
+
+
 def _server_with(client: Any):
     """A minimally-constructed McpServer wired to *client*."""
     from mcp_hangar.domain.model.mcp_server import McpServer
 
-    server = object.__new__(McpServer)
-    # `mcp_server_id` is a read-only property over `_id`; set the backing field.
-    server._id = "upstream"
+    server = McpServer(mcp_server_id="upstream", mode="remote", endpoint="http://upstream.invalid/mcp")
+    server._client = client
     server._health = MagicMock()
     server._perform_mcp_handshake = MagicMock()
     return server
