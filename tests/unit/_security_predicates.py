@@ -417,7 +417,7 @@ PREDICATES: tuple[Predicate, ...] = (
     # and `_enforce_digest_pin` checks one of them.
     Predicate(BatchExecutor._enforce_digest_pins, paths=_each(_EXECUTOR_PATHS)),
     Predicate(BatchExecutor._enforce_digest_pin, paths=_each(_EXECUTOR_PATHS)),
-    # What binds that verdict to the process the call is sent to (#2522).
+    # What binds that verdict, and the definition gate's, to the process the call is sent to (#2522, #2529).
     Predicate(McpServer._check_judged, paths=_each(_EXECUTOR_PATHS)),
     Predicate(BatchExecutor._check_approval_gate, paths=_each(_EXECUTOR_PATHS)),
     # The tenant's execution budget (#1445): the token and the check that the

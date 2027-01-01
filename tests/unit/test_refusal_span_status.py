@@ -201,7 +201,9 @@ def test_every_dispatch_refusal_the_executor_knows_carries_the_marker() -> None:
         if issubclass(obj, ExpectedRefusal) and obj is not ExpectedRefusal
     }
 
-    assert marked == set(_REFUSED_AT_DISPATCH)
+    # The executor turns this one into the definition gate's own refusal, as a
+    # `CallResult`, so its summary never reads the name (#2529).
+    assert marked - {"ToolDefinitionInvalidError"} == set(_REFUSED_AT_DISPATCH)
 
 
 class TestTheExecutorEndToEnd:

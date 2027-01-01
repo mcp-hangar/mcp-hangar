@@ -38,6 +38,7 @@ from ....domain.exceptions import (
     RateLimitExceeded,
     ToolAccessDeniedError,
     ToolDefinitionChangedError,
+    ToolDefinitionInvalidError,
     ToolInvocationError,
     ToolNotFoundError,
 )
@@ -96,6 +97,7 @@ _HANGAR_REFUSALS: tuple[type[Exception], ...] = (
     EgressPolicyApprovalRequiredError,
     RateLimitExceeded,
     ToolDefinitionChangedError,
+    ToolDefinitionInvalidError,
     ToolNotFoundError,
 )
 

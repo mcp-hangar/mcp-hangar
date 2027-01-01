@@ -358,6 +358,21 @@ class ToolDefinitionChangedError(ToolError, ExpectedRefusal):
         self.definition = definition
 
 
+class ToolDefinitionInvalidError(ToolError, ExpectedRefusal):
+    """The process that would run the call lists a definition of the tool that cannot be served (#2529).
+
+    Raised before anything is sent, for a tool with a pin or without one (ADR-033 §2).
+    """
+
+    def __init__(self, mcp_server_id: str, tool_name: str):
+        super().__init__(
+            message=f"Tool definition could not be validated: {tool_name}",
+            mcp_server_id=mcp_server_id,
+            operation="invoke",
+            details={"tool_name": tool_name},
+        )
+
+
 class ToolInvocationError(ToolError):
     """Raised when a tool invocation fails."""
 

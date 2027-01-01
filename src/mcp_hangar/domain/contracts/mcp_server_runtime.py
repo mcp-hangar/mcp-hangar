@@ -118,7 +118,9 @@ class SupportsToolInvocation(Protocol):
         ``logical_target``: what the caller named, the group for a group call
         (#1594), recorded on the invocation events; empty for the server itself.
         ``judged``: what the call's pins were judged on; a server that serves
-        another definition raises ``ToolDefinitionChangedError`` (#2522).
+        another definition raises ``ToolDefinitionChangedError`` (#2522). One
+        that serves a definition no gate lets through raises
+        ``ToolDefinitionInvalidError``, judged or not (#2529).
         """
         ...
 

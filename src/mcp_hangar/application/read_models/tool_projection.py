@@ -11,7 +11,6 @@ Thread-safe: uses RLock throughout.
 
 from __future__ import annotations
 
-import json
 import logging
 import threading
 from collections.abc import Callable, Iterable, Mapping
@@ -19,8 +18,8 @@ from dataclasses import dataclass, field, replace
 from functools import cached_property, partial
 from typing import TYPE_CHECKING, Any, Literal
 
-from ..._sdk_compat import Tool as MCPTool
 from ...domain.contracts.withdrawals import IWithdrawalOverlay
+from ...domain.services.definition_fault import definition_fault
 from ...domain.services.digest_computation import compute_three_digests, compute_tool_digest
 from ...domain.services.digest_validator import PinVerdict, judge_pin
 from ...domain.value_objects.tool_digest import (
@@ -128,26 +127,6 @@ def pinned_definition(tool: Mapping[str, Any], *, annotations: bool = False) -> 
     """
     fields = (*PINNED_TOOL_FIELDS, "annotations") if annotations else PINNED_TOOL_FIELDS
     return {key: tool[key] for key in fields if key in tool}
-
-
-def definition_fault(tool: Mapping[str, Any]) -> str | None:
-    """Why *tool* cannot be served, as the error type that said so, or None when it can (#2398, #2399).
-
-    A definition is served when it encodes as UTF-8 JSON, validates as an MCP
-    ``Tool`` and has the digests of either pin form. A lone surrogate in any field has no UTF-8
-    encoding, so no response can carry it and no digest covers it; a
-    description that is not a string is not a ``Tool``. The whole definition is
-    checked, not only the fields a pin serves (ADR-033: such a tool fails
-    closed alone, in every enforcement mode, pinned or not).
-    """
-    try:
-        json.dumps(tool, ensure_ascii=False).encode("utf-8")
-        MCPTool.model_validate(dict(tool))
-        compute_tool_digest(dict(tool))
-        compute_three_digests(dict(tool))
-    except (ValueError, TypeError) as exc:  # pydantic's ValidationError is a ValueError
-        return type(exc).__name__
-    return None
 
 
 def shown_name(name: object) -> str:
@@ -327,7 +306,7 @@ class ToolProjectionRegistry(IWithdrawalOverlay):
         invalid: dict[tuple[str, str], str] = {}
         for tool_schema in tools:
             tool_dict = tool_schema.to_dict()
-            fault = definition_fault(tool_dict)
+            fault = tool_schema.fault
             if fault is not None:
                 invalid[(mcp_server, tool_schema.name)] = fault
                 continue

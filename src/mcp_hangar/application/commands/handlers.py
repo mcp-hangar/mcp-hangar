@@ -7,7 +7,12 @@ from ...domain.contracts.command import CommandHandler
 from ...domain.contracts.event_bus import IEventBus
 from ...domain.contracts.mcp_server_runtime import McpServerRuntime
 from ...domain.contracts.runtime_store import IRuntimeMcpServerStore
-from ...domain.exceptions import McpServerNotFoundError, ToolDefinitionChangedError, ToolInvocationError
+from ...domain.exceptions import (
+    McpServerNotFoundError,
+    ToolDefinitionChangedError,
+    ToolDefinitionInvalidError,
+    ToolInvocationError,
+)
 from ...domain.repository import IMcpServerRepository
 from ...logging_config import get_logger
 from ...metrics import mcp_server_stop_reason, observe_tool_call, record_error, record_mcp_server_start
@@ -192,8 +197,9 @@ class InvokeToolHandler(BaseMcpServerHandler):
             # Ask the exception, not the batch: a concurrent call can drain it.
             # A changed definition is not a failed call: its pins are judged
             # again, and it is refused as a gate refuses it, or sent (#2522).
+            # An invalid one is refused as the gate refuses it (#2529).
             counted = isinstance(e, ToolInvocationError) and "correlation_id" in e.details
-            if not counted and not isinstance(e, ToolDefinitionChangedError):
+            if not counted and not isinstance(e, (ToolDefinitionChangedError, ToolDefinitionInvalidError)):
                 observe_tool_call(command.mcp_server_id, command.tool_name, 0.0, False, type(e).__name__)
             raise
 
