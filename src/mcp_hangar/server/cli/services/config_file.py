@@ -207,6 +207,9 @@ class ConfigFileManager:
                 config.get("use_env"),
                 deps,
             )
+            if (existing_config.get("tool_access") or {}).get("mode") == "front_door":
+                # Until the smoke test succeeds, expose no tools from a new server.
+                mcp_server_entry["tool_projection"] = {"flat": []}
             existing_config["mcp_servers"][mcp_server.name] = mcp_server_entry
             added.append(mcp_server.name)
 
