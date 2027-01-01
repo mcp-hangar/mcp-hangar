@@ -1,1 +1,0 @@
-**core:** `discovery.security`, `allowed_namespaces` and `denied_namespaces` of a `kubernetes` source and `allowed_mount_paths` of a `docker` source are read from the typed configuration model. An unknown key or an invalid value in one of them refuses the configuration already in 2.x, naming its path.

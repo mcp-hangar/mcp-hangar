@@ -1,6 +1,6 @@
 [project]
 name = "mcp-hangar"
-version = "2.44.0"
+version = "2.45.0"
 description = "The MCP gateway that refuses pinned tools when they change, holds the calls you choose for approval, and controls server egress on Kubernetes."
 readme = "README.md"
 license = {text = "MIT"}

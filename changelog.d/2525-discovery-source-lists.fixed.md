@@ -1,1 +1,0 @@
-**core:** a discovery source refuses `allowed_namespaces`, `denied_namespaces` or `allowed_mount_paths` when it is not a list of non-empty strings; a text there was read character by character. The gateway does not start with one in its configuration file, and `POST /api/discovery/sources` answers 422

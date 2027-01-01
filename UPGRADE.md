@@ -1,5 +1,178 @@
 # Upgrading MCP Hangar
 
+## Upgrade to 2.45.0
+
+### the `auth` section refuses an unknown key or an invalid value
+
+`auth` decides who gets in, so a key or value in it that Hangar cannot read now
+refuses the configuration: the gateway does not start, a reload keeps what is
+running, and `mcp-hangar config check` exits 1. `HANGAR_CONFIG_STRICT` does not
+change that. Run `mcp-hangar config check` with the gateway's environment before
+you upgrade; it names every problem by its path.
+
+These used to start, with a warning or without a word:
+
+- an unknown key anywhere under `auth`, such as `auth.enabledd` or
+  `auth.oidc.issuers.0.audiance`. Correct or delete it;
+- a text setting that is not text, such as `storage.password: 12345` or
+  `oidc.client_id: 12345`. Put it in quotes;
+- a number in quotes, such as `storage.port: "5432"`, a fraction where a whole
+  number belongs, or a number out of range: a negative one, a port above 65535,
+  or `0` for `rate_limit.window_seconds`, `storage.port`,
+  `storage.max_connections` or `opa.timeout`. Write a plain number; one from
+  `${VAR}` is still read, except in `opa.timeout`. To turn off the token lifetime limit write `0`, not a
+  negative number. An invalid `oidc.max_token_lifetime_seconds` refuses even
+  while `MCP_JWT_MAX_TOKEN_LIFETIME` overrides it;
+- a key with nothing after it. Delete the key to get its default. `auth`,
+  `auth.stdio`, `jwks_uri` and `client_id` may still be empty;
+- an entry of `role_assignments` without a principal or a role, or with a scope
+  other than `global` or `tenant:<id>`. It was skipped;
+- `oidc.issuers` or `role_assignments` that is not a list, or an entry in it that
+  is not a mapping. It was skipped;
+- `tenant_audiences` that is not a mapping, or an entry in it with an empty or
+  non-text tenant or audience. It was dropped, which refused that tenant's
+  tokens;
+- an `auth.stdio` without a `principal`, a principal without an `id` or a
+  `tenant_id`, or `roles` that is not a list of names. The block was ignored and the caller was anonymous, or
+  the roles were dropped;
+- an unknown `storage.driver` while `auth.enabled` is false or
+  `persistence.backend` is set. It was not read.
+
+A principal from a variable that may be empty, such as `${ADMIN_PRINCIPAL:-}`, is
+one of these. Leave the entry out where there is no principal.
+
+A number from `${VAR}` in an issuer's `max_token_lifetime_seconds` used to refuse
+every token of that issuer. It now works as the limit, so tokens within it are
+accepted. One in `rate_limit` used to fail with an error after a failed login, and
+now works as the limit too. Check that the variable holds the limit you want.
+
+`auth.opa.timeout` from `${VAR}` refuses. It stayed text before, so every OPA
+evaluation failed and OPA denied everything. Read as a number, OPA would start to
+answer, and with `require_both: false` it could allow a caller RBAC refuses, with
+nobody having decided that. Check the policy, then write the number in the file.
+
+In Python, `parse_auth_config` takes the typed section, or `None` for no section,
+instead of a `dict`.
+
+### the trust settings of `discovery` refuse an unknown key or an invalid value
+
+These settings decide which discovered servers Hangar may register and what they
+may mount, so a key or value in them that Hangar cannot read now refuses the
+configuration, also while `discovery.enabled` is false: the gateway does not
+start, a reload keeps what is running, and `mcp-hangar config check` exits 1.
+`HANGAR_CONFIG_STRICT` does not change that. Run `mcp-hangar config check` with
+the gateway's environment before you upgrade; it names every problem by its path.
+
+The settings are `discovery.security`, the `allowed_namespaces` and
+`denied_namespaces` of a `kubernetes` source, and the `allowed_mount_paths` of a
+`docker` source. These used to start:
+
+- an unknown key under `discovery.security`. Correct or delete it.
+  `allowed_namespaces` and `denied_namespaces` still work there, with the
+  deprecation warning;
+- one of the lists that is not a list, or an entry in it that is empty or not
+  text. The gateway refuses it at start as "a discovery source list has to be a
+  list" says; a reload and `mcp-hangar config check` now refuse it too;
+- a relative path in `allowed_mount_paths`. It was ignored;
+- `require_health_check`, `require_mcp_schema` or `quarantine_on_failure` that is
+  not a plain `true` or `false`. The text `"false"` was read as true;
+- `max_mcp_servers_per_source`, `max_registration_rate` or
+  `health_check_timeout_s` in quotes, negative, or a boolean, or a fraction in
+  the first two. Write a plain number;
+- a key with nothing after it. Delete the key to get its default. An empty
+  `denied_namespaces: []` is not the default: it denies nothing.
+
+A number from `${VAR}` in one of the three numeric settings refuses. It stayed
+text before, and discovery then registered no server, or quarantined every
+remote one. Read as a number, those servers would start to register with nobody
+having decided that. Check what the sources report, then write the number in the
+file.
+
+In Python, `DiscoveryConfig.from_section` takes the typed section and replaces
+`from_dict`.
+
+### the gateway-wide trust settings refuse an unknown key or an invalid value
+
+These settings decide who reaches what, so a key or value in them that Hangar
+cannot read now refuses the configuration, as in `auth`: the gateway does not
+start, a reload keeps what is running, and `mcp-hangar config check` exits 1.
+`HANGAR_CONFIG_STRICT` does not change that. Run `mcp-hangar config check` with
+the gateway's environment before you upgrade; it names every problem by its path.
+
+The settings are `tool_access`, `ssrf`, `headers.param_validation`,
+`ui_resources.tenants`, `interceptors.validators`, and under `hot_loading`
+`trusted_namespaces`, `allow_force_unverified`, `inherit_env` and `secrets`.
+
+These used to start, with a warning or without a word:
+
+- an unknown key in one of them, such as `ssrf.trusted_network` or
+  `ui_resources.tenants.<tenant>.require_consent`. Correct or delete it;
+- `tool_access.rules`, which never restricted anything. Delete it, and restrict
+  tools with the `tools:` lists of a server or a group;
+- a key with nothing after it. Delete the key to get its default.
+  `tool_access.required_catalogue` may still be empty;
+- `tool_access` that is not a mapping. It was read as `mode: egress`;
+- `required_catalogue.retry_for_s: .nan`;
+- `headers.param_validation` that is not a mapping. It was read as
+  `required: false`;
+- `ui_resources.tenants` that is not a mapping, or an entry in it that cannot be
+  read. The entry was skipped, which denied that tenant everything. An
+  empty `csp`, or one that is not text, was replaced with the default;
+- a tenant id that is not text, such as `7`. Put it in quotes;
+- `interceptors.validators` that is not a list. No validator ran;
+- a fraction or a boolean in a validator's `max_bytes` or `priority_hint`.
+
+A misspelled name directly under `headers`, `ui_resources`, `interceptors` or
+`hot_loading` still only warns, because it is not inside one of these settings.
+
+### Repeated non-interactive setup keeps your configuration
+
+`mcp-hangar init -y` now merges new servers into an existing configuration.
+If it already has servers, the starter bundle is only added when explicitly
+requested with `--bundle starter`.
+
+If your script relies on replacing the configuration, use
+`mcp-hangar init -y --reset`. Back up the Hangar config yourself first.
+`--reset` replaces it without making a backup.
+
+### a stdio server sees the end of its input before SIGTERM
+
+Hangar stops a stdio server by closing its stdin, as the MCP specification describes. A server that has not exited 0.5 seconds later gets SIGTERM, and SIGKILL 5 seconds after that. Before, SIGTERM came first.
+
+- **A server that cleans up in a SIGTERM handler** may now exit at the end of its input, and the handler then does not run. Do the same cleanup when stdin ends. Keep the handler: a gateway that stops many servers spends at most 2 seconds on these waits in all, and the servers it stops after that get both at once.
+- **A server that ignores the end of its input** still gets SIGTERM. Stopping it takes 0.5 seconds longer.
+- **A gateway may take up to 2 seconds longer to stop.** Check that `terminationGracePeriodSeconds`, or the stop timeout of your service manager, leaves room for that.
+
+No configuration changes.
+
+### a front-door call of a hidden tool leaves a `denied` record
+
+A front door answers a call of a tool it hides from the caller with `-32601`. Before, only the `front_door_tool_call` log line showed that call. It now also writes one `ToolCallRefused` per call to the event store, and the OTLP and SIEM exports carry it as `denied`, as they do for a call `hangar_call` refuses. The gate is `digest_pin`, `withdrawal`, `tool_access`, `definition` or `header_exposure`.
+
+If an alert counts `denied` records, expect more of them from clients that call tools hidden from them, and check its threshold. Nothing is written for a name the gateway does not hold, for a tool that is only left out of `tool_projection.flat`, or while a group has no member to select. The answer to the caller is unchanged.
+
+### a discovery source list has to be a list
+
+`allowed_namespaces` and `denied_namespaces` of a `kubernetes` source, and
+`allowed_mount_paths` of a `docker` source, have to be lists of non-empty
+strings. The gateway no longer starts with any other value in one of them, and
+`POST /api/discovery/sources` answers 422. The error names the key. The two
+namespace lists are also checked where they are still read from
+`discovery.security`, when there is a `kubernetes` source.
+
+A text used to be read character by character. Any other value that is not such
+a list was accepted, or the gateway started without the source. Write a list,
+also for a single name:
+
+```yaml
+discovery:
+  sources:
+    - type: kubernetes
+      allowed_namespaces: [team-a]    # not: team-a
+```
+
+An empty list and a key that is not set mean what they meant before.
+
 ## Upgrade to 2.44.0
 
 ### `config check` needs the gateway's environment, and three sections are checked by value
