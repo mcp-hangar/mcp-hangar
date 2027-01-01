@@ -34,7 +34,7 @@ from ....server.config_schema import validate_config
 from ..config_path import DEFAULT_RULE_HELP, resolve_config_path
 
 
-def _value_problems(config: dict) -> list[str]:
+def _value_problems(config: dict, model: HangarConfigModel | None) -> list[str]:
     """Values the boot refuses, found without booting (#1733).
 
     `validate_config` reads key names only, so `pin_recheck_interval_s: 2` or
@@ -43,6 +43,9 @@ def _value_problems(config: dict) -> list[str]:
     sections, then the `mcp_servers` section built the way a reload builds it,
     which stages everything and puts nothing in force. A value in an untyped
     section that the loader only warns about and defaults is not reported here.
+
+    Without a *model*, because a typed section is refused, the process-wide check is
+    left out: on defaults it would report what the file does not say.
     """
     problems: list[str] = []
 
@@ -54,7 +57,8 @@ def _value_problems(config: dict) -> list[str]:
                 problems.append(str(exc))
 
     collect(lambda: pin_recheck_interval_s(config), ValueError)
-    collect(lambda: check_process_config(config), ConfigurationError, ValueError)
+    if model is not None:
+        collect(lambda: check_process_config(LoadedConfig(config, model)), ConfigurationError, ValueError)
     servers = config.get("mcp_servers")
     if isinstance(servers, dict):
         for server_id, spec in servers.items():
@@ -81,7 +85,7 @@ def _problems(raw: dict) -> tuple[list[str], list[str], list[str]]:
     unknown = validate_config(config) + [str(p) for p in found if p.unknown_key and not p.refuses]
     refused = [f"{path}: {message}" for path, message in placeholders.items()] + [str(p) for p in found if p.refuses]
     if not unresolved:
-        refused += _value_problems(LoadedConfig(config, built.model or HangarConfigModel()))
+        refused += _value_problems(config, built.model)
     return unknown, refused, [str(p) for p in found if not p.unknown_key and not p.refuses]
 
 
