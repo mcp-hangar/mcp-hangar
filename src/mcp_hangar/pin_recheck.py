@@ -141,7 +141,8 @@ class PinRecheckWorker:
         """The projection change listener: report each new mismatch, re-listing nothing (#1776).
 
         A drifted tool is withheld from every listing, so on the front door its
-        call never reaches the digest gate. Installed by bootstrap whether or
+        call never reaches the digest gate; the call is recorded there as a
+        ``ToolCallRefused`` (#2517), which carries no digest. Installed by bootstrap whether or
         not the worker runs, so a drift seen at start, with the re-check off,
         is still logged and published once. Never raises.
         """

@@ -86,7 +86,7 @@ from mcp_hangar._sdk_compat import (
 from mcp_hangar.domain.exceptions import ConfigurationError
 
 from .. import metrics as prometheus_metrics
-from ..application.read_models.tool_projection import get_tool_projection_registry
+from ..application.read_models.tool_projection import ToolProjection, get_tool_projection_registry
 from ..context import (
     PARAM_VALIDATED_HEADERS_ATTR,
     PARAM_VALIDATION_STATE_ATTR,
@@ -101,17 +101,24 @@ from ..domain.services.governance_overlays import read_as_one_set
 from ..domain.services.tool_access_resolver import PolicyKind, get_tool_access_resolver
 from ..domain.value_objects.access import Caller, Target
 from ..logging_config import should_log_now
+from ..observability.conventions import GATE_REASONS
 from ..tasks_wire import HEADER_MISMATCH
 from . import input_required_relay as mrtr
 from .catalogue_warmup import is_warming, wait_for_catalogue
 from .flat_call_log import as_client_result, logging_each_call, note_failure
-from .header_verdicts import HEADER_EXPOSURE_REFUSE_BOOT, denied_header_exposure
+from .header_verdicts import (
+    HEADER_EXPOSURE_REFUSE_BOOT,
+    HEADER_EXPOSURE_WITHDRAW,
+    INVALID_X_MCP_HEADER,
+    denied_header_exposure,
+)
 from .header_verdicts import invalid_header_annotation as _invalid_header_annotation
 from .missing_capability_relay import relayed_missing_capability
 from .projection_metrics import expose_change_count, observe_served_listing
 from .resource_link_read_through import project_result_uris
 from .served_tool_names import projection_changed_error_data, remember_served, was_served_to_caller
 from .tool_list_changed import register_publisher, track_listing
+from .withheld_calls import record_withheld_call
 
 if TYPE_CHECKING:
     from ..server.tools.batch.models import CallResult
@@ -257,12 +264,95 @@ def is_governed_allowed(mcp_server: str, name: str, *, kind: PolicyKind, tenant_
     For resources, *name* is the UPSTREAM URI -- see
     :func:`resource_link_read_through._deliverable` for why.
     """
+    return _governed_refusal(mcp_server, name, kind=kind, tenant_id=tenant_id) is None
+
+
+def _governed_refusal(
+    mcp_server: str, name: str, *, kind: PolicyKind, tenant_id: str | None
+) -> tuple[str, str | None] | None:
+    """The gate and reason `is_governed_allowed` refuses *name* with, or None when it allows it."""
     targets = _targets_of_a_call(mcp_server, tenant_id, kind)
+    if not targets:  # a group with no member to select
+        return "resolve_target", GATE_REASONS["NoAvailableMemberError"]
     caller = Caller(tenant_id=tenant_id or None)
     resolver, registry = get_tool_access_resolver(), get_tool_projection_registry()
-    return bool(targets) and all(
-        decide(target, name, caller, resolver=resolver, withdrawals=registry).allowed for target in targets
-    )
+    for target in targets:
+        decision = decide(target, name, caller, resolver=resolver, withdrawals=registry)
+        if not decision.allowed:
+            return str(decision.gate), decision.reason
+    return None
+
+
+def _withheld_definition(served: ToolProjection, tenant_id: str | None) -> tuple[str, str] | None:
+    """The gate and reason that keep *served*'s definition from this caller, or None to serve it.
+
+    In the executor's order and words, so the record of a call this hides
+    (`_withholding_gate`) reads as the one ``hangar_call`` leaves.
+    """
+    # Drifted from a blocking pin on the server or a group that owns it:
+    # withheld until it is re-pinned, so the drifted description never
+    # reaches the model (#1776). Not routed either, so a call reads `-32601`
+    # like any name this caller cannot call (#905).
+    if get_tool_projection_registry().drifted_pin(served, tenant_id, _withdrawal_scopes(served.mcp_server)):
+        return "digest_pin", GATE_REASONS["ToolDigestMismatchError"]
+
+    # Shown == callable, and a conforming client drops this one on arrival
+    # (#1056). Dropping it here keeps both halves of that invariant: it is
+    # absent from the listing and `-32601` on the call.
+    if _invalid_header_annotation(served) is not None:
+        return "header_exposure", INVALID_X_MCP_HEADER
+
+    # What the tool asks a client to put in a header, versus what this
+    # operator is willing to have exposed there (#1057).
+    if _denied_header_exposure(served) is not None:
+        return "header_exposure", HEADER_EXPOSURE_WITHDRAW
+    return None
+
+
+#: The gates that hide a tool here, in the order the executor runs them. Not
+#: ``resolve_target``: a group with no member to select is an outage, not a refusal.
+_HIDING_GATES = ("tool_access", "withdrawal", "definition", "digest_pin", "header_exposure")
+
+
+def _withholding_gate(name: str, tenant_id: str | None) -> tuple[str, str, str | None] | None:
+    """``(server, gate, reason)`` of the gate that hides *name* from this caller, or None when none does (#2517).
+
+    None for a name the gateway does not hold, and for one no gate refuses:
+    left out of ``tool_projection.flat``, dropped by a name collision, on a
+    group with no member to select, or the gateway's own. The server is the id a call routes to, so a member of one
+    group reads as its group. When several servers hold *name*, the answer is
+    the one that got furthest through the gates: the call it came closest to.
+    """
+    registry = get_tool_projection_registry()
+    if name in _reserved_names():
+        return None
+    group_of = _member_to_group()
+    found: list[tuple[str, str, str | None]] = []
+    for mcp_server in registry.servers_naming(name):
+        refusal = _governed_refusal(mcp_server, name, kind="tool", tenant_id=tenant_id)
+        if refusal is None and registry.invalid_definition(mcp_server, name) is not None:
+            refusal = "definition", GATE_REASONS["ToolDefinitionInvalidError"]
+        if refusal is None and (served := registry.resolve(mcp_server, name, tenant_id)) is not None:
+            refusal = _withheld_definition(served, tenant_id)
+        if refusal is not None and refusal[0] in _HIDING_GATES:
+            found.append((group_of.get(mcp_server, mcp_server), *refusal))
+    return max(found, key=lambda hidden: _HIDING_GATES.index(hidden[1]), default=None)
+
+
+async def _record_if_withheld(name: str, tenant_id: str | None) -> None:
+    """Record a call of a tool this gateway withholds from its caller; its answer does not change (#2517).
+
+    A function rather than a branch in the call handler, which is at the
+    complexity ceiling.
+    """
+    try:
+        hidden = read_as_one_set(functools.partial(_withholding_gate, name, tenant_id))
+    except Exception as exc:  # noqa: BLE001 -- fault barrier: the caller is owed its -32601 whatever this could not read
+        logger.warning("withheld_call_not_classified error_type=%s", type(exc).__name__)
+        return
+    if hidden is not None:
+        mcp_server, gate, reason = hidden
+        await record_withheld_call(mcp_server, name, gate, reason)
 
 
 def _build_flat_map(tenant_id: str | None) -> dict[str, tuple[str, str]]:
@@ -379,22 +469,8 @@ def _governed_map_now(
         if not is_governed_allowed(mcp_server, tool_name, kind="tool", tenant_id=tenant_id):
             continue
 
-        # Drifted from a blocking pin on the server or a group that owns it:
-        # withheld until it is re-pinned, so the drifted description never
-        # reaches the model (#1776). Not routed either, so a call reads `-32601`
-        # like any name this caller cannot call (#905).
-        if registry.drifted_pin(resolved, tenant_id, _withdrawal_scopes(mcp_server)):
-            continue
-
-        # Shown == callable, and a conforming client drops this one on arrival
-        # (#1056). Dropping it here keeps both halves of that invariant: it is
-        # absent from the listing and `-32601` on the call.
-        if _invalid_header_annotation(resolved) is not None:
-            continue
-
-        # What the tool asks a client to put in a header, versus what this
-        # operator is willing to have exposed there (#1057).
-        if _denied_header_exposure(resolved) is not None:
+        # Drifted from its pin, or withheld for its header annotations.
+        if _withheld_definition(resolved, tenant_id) is not None:
             continue
 
         flat_name = tool_name  # FLAT naming: tool name as-is, no server prefix.
@@ -1319,6 +1395,8 @@ def register_flat_tool_handlers(mcp: FastMCP) -> None:
             # A management tool this caller is not shown is still an access
             # attempt: decided and recorded once, then answered as unknown (#2345).
             record_unshown_management_call(name, mcp_ctx)
+            # So is a call of a tool a gate hides from this caller (#2517).
+            await _record_if_withheld(name, tenant_id)
             # Unknown flat name → -32601, carrying a staleness reason only when
             # this caller's last listing served the name (#1368).
             raise _not_found_error(name)
