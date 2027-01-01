@@ -61,6 +61,7 @@ import json
 import logging
 import uuid
 from collections.abc import Awaitable, Callable, Mapping
+from concurrent.futures import Future
 from dataclasses import dataclass
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
@@ -1114,7 +1115,7 @@ def _report_empty_projection(tenant_id: str | None) -> None:
         )
 
 
-def _register_caller_progress_forwarder(mcp_ctx: Any) -> str | None:
+def _register_caller_progress_forwarder(mcp_ctx: Any, sends: list[Future[None]]) -> str | None:
     """Mint and register an upstream progress token for this call, or ``None`` (#883).
 
     ``None`` when the caller attached no ``progressToken`` or the context has
@@ -1123,6 +1124,8 @@ def _register_caller_progress_forwarder(mcp_ctx: Any) -> str | None:
     progress arrives on the GET stream's reader thread (#882). The upstream is
     asked with a MINTED token, not the caller's: caller tokens are opaque and
     can collide across sessions on a shared upstream client.
+
+    Each send it schedules is added to *sends*, for `_finish_progress_sends`.
     """
     caller_meta = getattr(mcp_ctx, "meta", None) or {}
     caller_token = caller_meta.get("progress_token", caller_meta.get("progressToken"))
@@ -1135,19 +1138,33 @@ def _register_caller_progress_forwarder(mcp_ctx: Any) -> str | None:
     request_id = getattr(mcp_ctx, "request_id", None)
 
     def _forward(progress: float, total: float | None, message: str | None) -> None:
-        asyncio.run_coroutine_threadsafe(
-            session.send_progress_notification(
-                caller_token,
-                progress,
-                total=total,
-                message=message,
-                related_request_id=request_id,
-            ),
-            loop,
+        send = session.send_progress_notification(
+            caller_token,
+            progress,
+            total=total,
+            message=message,
+            related_request_id=request_id,
         )
+        sends.append(asyncio.run_coroutine_threadsafe(send, loop))
 
     progress_relay.register(upstream_token, _forward)
     return upstream_token
+
+
+async def _finish_progress_sends(sends: list[Future[None]]) -> None:
+    """Let the progress already taken from the upstream go out before the result does (#2537).
+
+    The SDK closes the response to progress once the handler returns, so a send
+    still scheduled then was dropped. Only sends made so far are waited for,
+    never progress the upstream has yet to send. No time limit is needed: a send
+    goes to the channel the result itself has to take next, and ends when it is
+    taken, when that channel closes or when the request is cancelled. A send
+    that fails costs the caller that notification, not the result.
+    """
+    outcomes = await asyncio.gather(*map(asyncio.wrap_future, sends), return_exceptions=True)
+    for outcome in outcomes:
+        if isinstance(outcome, Exception):
+            logger.debug("progress_send_failed error_type=%s", type(outcome).__name__)
 
 
 def _authorize_flat_call(
@@ -1426,7 +1443,8 @@ def register_flat_tool_handlers(mcp: FastMCP) -> None:
         # Relay the caller's progressToken (#883): the upstream is asked with a
         # freshly minted token, and progress arriving on the standing GET
         # stream (#882) is translated back onto this caller's session.
-        upstream_token = _register_caller_progress_forwarder(mcp_ctx)
+        progress_sends: list[Future[None]] = []
+        upstream_token = _register_caller_progress_forwarder(mcp_ctx, progress_sends)
         # Its input requests come back to this caller only on 2026-07-28, so
         # only there are its input capabilities declared upstream (#2313).
         relaying = mrtr.relays_to(mcp_ctx, low)
@@ -1487,6 +1505,7 @@ def register_flat_tool_handlers(mcp: FastMCP) -> None:
         finally:
             caller_input_capabilities_var.reset(input_token)
             progress_relay.unregister(upstream_token)
+        await _finish_progress_sends(progress_sends)
 
         # A task the upstream created gets its owner recorded exactly as
         # `hangar_call` records it, before the caller sees it (#1394).

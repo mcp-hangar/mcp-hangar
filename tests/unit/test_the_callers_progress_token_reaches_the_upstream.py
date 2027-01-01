@@ -68,7 +68,7 @@ class TestCallerForwarder:
         session.send_progress_notification = AsyncMock()
         ctx = SimpleNamespace(meta={"progress_token": "caller-7"}, session=session, request_id="req-1")
 
-        upstream_token = _register_caller_progress_forwarder(ctx)
+        upstream_token = _register_caller_progress_forwarder(ctx, [])
         assert upstream_token is not None and upstream_token != "caller-7"
 
         claimed = await asyncio.to_thread(
@@ -91,13 +91,13 @@ class TestCallerForwarder:
     @pytest.mark.asyncio
     async def test_a_caller_without_a_token_registers_nothing(self) -> None:
         ctx = SimpleNamespace(meta={}, session=MagicMock(), request_id=None)
-        assert _register_caller_progress_forwarder(ctx) is None
+        assert _register_caller_progress_forwarder(ctx, []) is None
         assert progress_relay._forwarders == {}
 
     @pytest.mark.asyncio
     async def test_the_v1_path_without_a_session_registers_nothing(self) -> None:
         ctx = SimpleNamespace(meta={"progress_token": "x"}, session=None)
-        assert _register_caller_progress_forwarder(ctx) is None
+        assert _register_caller_progress_forwarder(ctx, []) is None
 
 
 class TestRouting:
