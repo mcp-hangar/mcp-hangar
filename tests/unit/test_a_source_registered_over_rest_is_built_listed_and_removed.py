@@ -43,9 +43,7 @@ class World:
 
 @pytest.fixture
 def world() -> Iterator[World]:
-    orchestrator = DiscoveryOrchestrator(
-        config=DiscoveryConfig.from_dict({"enabled": True, "refresh_interval_s": 3600})
-    )
+    orchestrator = DiscoveryOrchestrator(config=DiscoveryConfig(enabled=True, refresh_interval_s=3600))
     registry = DiscoveryRegistry(orchestrator=orchestrator)
     bus = CommandBus()
     register_discovery_handlers(bus, registry, source_factory=create_source)

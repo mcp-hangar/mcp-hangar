@@ -311,9 +311,9 @@ def _register_configured_sources(registry: Any, full_config: dict[str, Any]) -> 
     from ...domain.value_objects.discovery import DiscoverySourceSpec, config_source_id
 
     declared = {
-        str(source_config["type"]): source_config
-        for source_config in (full_config.get("discovery") or {}).get("sources", []) or []
-        if source_config.get("type")
+        str(source.type): source.settings()
+        for source in typed_config(full_config).discovery.sources or ()
+        if source.type
     }
 
     for source in registry.orchestrator.get_sources():
@@ -741,8 +741,7 @@ def bootstrap(
 
     # Initialize discovery (not started)
     discovery_orchestrator = None
-    discovery_config = full_config.get("discovery", {})
-    if discovery_config.get("enabled", False):
+    if typed_config(full_config).discovery.enabled:
         discovery_orchestrator = create_discovery_orchestrator(full_config)
     if discovery_orchestrator is not None:
         # A server a reload removes is forgotten by discovery too (#2222).

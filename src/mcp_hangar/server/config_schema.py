@@ -119,9 +119,7 @@ SECTIONS: dict[str, frozenset[str] | None] = {
     "auth": None,  # typed: `domain.config_model` holds its keys and checks them (ADR-032)
     "config_reload": frozenset({"enabled", "interval_s", "use_watchdog"}),
     "coordination": frozenset({"lease_ttl_s", "renew_deadline_s", "renew_interval_s"}),
-    # `lifecycle` holds default_ttl_s, check_interval_s and drain_timeout_s, read by
-    # `DiscoveryConfig.from_dict` (#1664).
-    "discovery": frozenset({"auto_register", "enabled", "lifecycle", "refresh_interval_s", "security", "sources"}),
+    "discovery": None,  # typed
     "event_store": frozenset({"allow_memory_fallback", "driver", "enabled", "path"}),
     "execution": None,  # typed
     "headers": None,  # typed

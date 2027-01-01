@@ -76,6 +76,8 @@ DISPATCH_REFUSALS: dict[str, tuple[str, str]] = {
     "EgressPolicyApprovalRequiredError": ("l7", "require_approval"),
     "RateLimitExceeded": ("rate_limit", "exceeded"),
     "UpstreamPeerKeyMismatchError": ("upstream_key", "upstream_peer_key_mismatch"),
+    # Kept changing: the executor judges the pins again a few times first (#2522).
+    "ToolDefinitionChangedError": ("deferred_digest_pin", "digest_unverifiable"),
 }
 
 
