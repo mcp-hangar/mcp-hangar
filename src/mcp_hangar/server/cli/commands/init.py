@@ -243,6 +243,28 @@ def _prompt_existing_config_action(
     return cast(str, action)
 
 
+def _untested_next_steps(to_pin: list[str], *, merged: bool, front_door: bool) -> list[str]:
+    """What is left to do after a run that tested nothing, so took no pins either.
+
+    *to_pin* names the servers this run wrote. After a merge the command names them:
+    a plain `pin --write` would also approve whatever changed in the servers that were
+    already there. With none written there is nothing to pin, and no pin step.
+    """
+    steps = []
+    if to_pin:
+        only = "".join(f" --server {name}" for name in to_pin) if merged else ""
+        whose = "the added servers" if merged else "your servers"
+        steps.append(f"Run [bold]mcp-hangar pin --write{only}[/bold] to pin what {whose} serve")
+        if front_door:
+            steps.append(
+                "Copy the tool names it writes under [bold]pins[/bold] into the same server's [bold]flat[/bold] list: "
+                "your client is served only those"
+            )
+    steps.append("[bold]Restart your MCP client[/bold] to activate the new configuration")
+    steps.append("Run [bold]mcp-hangar status[/bold] to verify the servers are healthy")
+    return steps
+
+
 def _show_completion_summary(
     mcp_servers: list[str],
     hangar_config_path: Path,
@@ -250,6 +272,7 @@ def _show_completion_summary(
     backup_path: Path | None,
     smoke_test_status: str,
     pinned_tools: int,
+    untested_next_steps: list[str] | None = None,
 ):
     """Display completion summary with next steps.
 
@@ -309,9 +332,9 @@ def _show_completion_summary(
         console.print("  2. Run [bold]mcp-hangar serve[/bold] to test manually")
         console.print("  3. [bold]Restart your MCP client[/bold] when ready")
     elif skipped:
-        console.print("  1. Run [bold]mcp-hangar pin --check[/bold] to review tool changes")
-        console.print("  2. [bold]Restart your MCP client[/bold] to activate the new configuration")
-        console.print("  3. Run [bold]mcp-hangar status[/bold] to verify the servers are healthy")
+        for number, step in enumerate(untested_next_steps or [], start=1):
+            # soft_wrap keeps a command that names several servers on one line, to copy.
+            console.print(f"  {number}. {step}", soft_wrap=True)
     else:
         console.print("  1. [bold]Restart your MCP client[/bold] to activate the new configuration")
         console.print("  2. Run [bold]mcp-hangar pin --check[/bold] any time to see whether a tool changed")
@@ -899,6 +922,15 @@ def init_command(  # noqa: C901 -- baseline CC=49; split before extending
         backup_path=client_backup_path or backup_path,
         smoke_test_status=smoke_test_status,
         pinned_tools=pinned_tools,
+        untested_next_steps=_untested_next_steps(
+            added if merged_mcp_servers else selected_mcp_servers,
+            merged=merged_mcp_servers,
+            # A `tool_access` that is no mapping is the loader's to refuse, not a reason to crash here.
+            front_door=not merged_mcp_servers
+            or (
+                isinstance(tool_access := current.get("tool_access"), dict) and tool_access.get("mode") == "front_door"
+            ),
+        ),
     )
     if local.servers:
         console.print("\n[bold]Still outside Hangar:[/bold]")
