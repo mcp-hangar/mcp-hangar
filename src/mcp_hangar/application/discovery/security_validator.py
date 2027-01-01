@@ -108,18 +108,6 @@ class SecurityConfig:
     health_check_timeout_s: float = 5.0
     quarantine_on_failure: bool = True
 
-    @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> "SecurityConfig":
-        """Create from dictionary."""
-        return cls(
-            require_health_check=data.get("require_health_check", True),
-            require_mcp_schema=data.get("require_mcp_schema", False),
-            max_mcp_servers_per_source=data.get("max_mcp_servers_per_source", 100),
-            max_registration_rate=data.get("max_registration_rate", 10),
-            health_check_timeout_s=data.get("health_check_timeout_s", 5.0),
-            quarantine_on_failure=data.get("quarantine_on_failure", True),
-        )
-
 
 class SecurityValidator:
     """Validates discovered mcp_servers before registration.

@@ -12,6 +12,7 @@ from ...application.discovery import (
     DiscoveryOrchestrator,
     DiscoveryServerGone,
 )
+from ...domain.config_model import DiscoverySecurityBlock
 from ...domain.contracts.event_bus import HandlerKind
 from ...domain.contracts.fleet import NotTheManagerError
 from ...domain.events import ConfigurationReloaded
@@ -31,6 +32,7 @@ from ...infrastructure.discovery.registry import (
 )
 from ...infrastructure.event_bus import EventBus
 from ...logging_config import get_logger
+from ..config import typed_config
 from ..state import get_runtime, set_discovery_orchestrator
 from .coordination import may_manage
 from .restored_discovery import declared_mcp_server_ids, discovery_origin_of, govern_restored_discovered_servers
@@ -47,8 +49,8 @@ def create_discovery_orchestrator(config: dict[str, Any]) -> DiscoveryOrchestrat
     Returns:
         DiscoveryOrchestrator instance or None if disabled.
     """
-    discovery_config = config.get("discovery", {})
-    if not discovery_config.get("enabled", False):
+    section = typed_config(config).discovery
+    if not section.enabled:
         logger.info("discovery_disabled")
         return None
 
@@ -58,7 +60,7 @@ def create_discovery_orchestrator(config: dict[str, Any]) -> DiscoveryOrchestrat
     # Not every id in the repository: on a durable backend the fleet is
     # restored first, and what discovery registered is not static (#2106).
     static_mcp_servers = declared_mcp_server_ids(repository)
-    orchestrator_config = DiscoveryConfig.from_dict(discovery_config)
+    orchestrator_config = DiscoveryConfig.from_section(section)
     orchestrator = DiscoveryOrchestrator(
         config=orchestrator_config,
         static_mcp_servers=static_mcp_servers,
@@ -73,10 +75,9 @@ def create_discovery_orchestrator(config: dict[str, Any]) -> DiscoveryOrchestrat
         may_manage=may_manage,
     )
 
-    sources_config = discovery_config.get("sources", [])
-    for source_config in sources_config:
-        source_type = source_config.get("type")
-        source_config = _migrate_namespace_policy(source_type, source_config, discovery_config)
+    for source in section.sources:
+        source_type = source.type
+        source_config = _migrate_namespace_policy(source_type, source.settings(), section.security)
         try:
             orchestrator.add_source(create_source(source_type, source_config))
         except (UnknownDiscoverySourceError, UnknownDiscoveryModeError, InvalidDiscoverySourceListError):
@@ -149,7 +150,7 @@ def _runtime_event_bus():
 
 
 def _migrate_namespace_policy(
-    source_type: str, source_config: dict[str, Any], discovery_config: dict[str, Any]
+    source_type: str, source_config: dict[str, Any], security: DiscoverySecurityBlock
 ) -> dict[str, Any]:
     """Carry the old namespace policy over to the source that now owns it.
 
@@ -166,7 +167,7 @@ def _migrate_namespace_policy(
     Args:
         source_type: The configured source type.
         source_config: That source's own configuration.
-        discovery_config: The whole discovery block, for the legacy location.
+        security: The `discovery.security` block, the legacy location.
 
     Returns:
         The source config, with the legacy policy merged in when it applied.
@@ -174,12 +175,11 @@ def _migrate_namespace_policy(
     if source_type != "kubernetes":
         return source_config
 
-    legacy = discovery_config.get("security", {})
     migrated = dict(source_config)
     for key in ("allowed_namespaces", "denied_namespaces"):
-        if key in migrated or key not in legacy:
+        if key in migrated or key not in security.model_fields_set:
             continue
-        migrated[key] = legacy[key]
+        migrated[key] = list(getattr(security, key))
         logger.warning(
             "discovery_namespace_policy_deprecated_location",
             key=key,

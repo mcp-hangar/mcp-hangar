@@ -917,6 +917,7 @@ def prepare_config(config: Any, *, source: str) -> dict[str, Any]:
 
     interpolated: set[ConfigPath] = set()
     config = _interpolate_env_vars(config, interpolated=interpolated)
+    model = _checked_model(config, source, interpolated)
 
     if "mcp_servers" not in config:
         # A discovery-only deployment (e.g. container providers found via
@@ -927,13 +928,11 @@ def prepare_config(config: Any, *, source: str) -> dict[str, Any]:
         # are still rejected, since that is almost always a typo (e.g. the
         # Helm chart rendering `providers:` instead of `mcp_servers:`, see
         # mcp-hangar/helm-charts#15).
-        discovery_config = config.get("discovery")
-        discovery_enabled = isinstance(discovery_config, dict) and bool(discovery_config.get("enabled", False))
-        if not discovery_enabled:
+        if not model.discovery.enabled:
             raise ValueError(f"Invalid configuration: missing 'mcp_servers' section in {source}")
         config["mcp_servers"] = {}
 
-    return LoadedConfig(config, _checked_model(config, source, interpolated))
+    return LoadedConfig(config, model)
 
 
 def _checked_model(config: dict[str, Any], source: str, interpolated: Collection[ConfigPath]) -> HangarConfigModel:

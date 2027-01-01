@@ -177,7 +177,7 @@ class TestInitThenEveryCommand:
         runner.invoke(app, ["pin", "--check"])
 
         assert not user_config_path().exists()
-        assert "old" not in yaml.safe_load(local.read_text())["mcp_servers"]
+        assert yaml.safe_load(local.read_text())["mcp_servers"]["old"]["command"] == ["x"]
         assert pin_reads == [local]
         assert _served_config(runner, ["serve"]) == str(local)
         # Written into the client's config absolute: the client starts Hangar

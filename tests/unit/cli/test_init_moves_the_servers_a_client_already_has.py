@@ -94,6 +94,113 @@ def test_init_succeeds(machine) -> None:
     assert machine["result"].exit_code == 0, machine["result"].output
 
 
+def test_repeated_non_interactive_init_preserves_imported_servers_and_pins(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home_path = tmp_path / "home"
+    home_path.mkdir()
+    monkeypatch.setenv("USERPROFILE", str(home_path))
+    project = tmp_path / "project"
+    project.mkdir()
+    monkeypatch.setenv("HOME", str(home_path))
+    monkeypatch.delenv("MCP_CONFIG", raising=False)
+    monkeypatch.chdir(project)
+    monkeypatch.setattr(init_module, "detect_dependencies", lambda: NPX_ONLY)
+    client = project / ".mcp.json"
+    original = json.dumps({"mcpServers": {"alpha": _server("alpha_echo")}})
+    client.write_text(original)
+    config = tmp_path / "hangar.yaml"
+    runner = CliRunner()
+    args = ["init", "-y", "--client", "claude-code-project", "--config-path", str(config)]
+
+    first = runner.invoke(app, args)
+    assert first.exit_code == 0, first.output
+    first_server = yaml.safe_load(config.read_text())["mcp_servers"]["alpha"]
+    assert first_server["tool_projection"]["pins"]
+
+    client.write_text(json.dumps({"mcpServers": {**_servers(client), "beta": _server("beta_echo")}}))
+    second = runner.invoke(app, args)
+    assert second.exit_code == 0, second.output
+    servers = yaml.safe_load(config.read_text())["mcp_servers"]
+    assert set(servers) == {"alpha", "beta"}
+    assert servers["alpha"] == first_server
+    assert servers["beta"]["tool_projection"]["pins"]
+    assert list(_servers(client)) == [HANGAR_ENTRY_NAME]
+
+    undo = runner.invoke(app, ["init", "--undo"])
+    assert undo.exit_code == 0, undo.output
+    assert _servers(client) == {"alpha": _server("alpha_echo"), "beta": _server("beta_echo")}
+
+    again = runner.invoke(app, args)
+    assert again.exit_code == 0, again.output
+    assert list(_servers(client)) == [HANGAR_ENTRY_NAME]
+    assert yaml.safe_load(config.read_text())["mcp_servers"] == servers
+
+
+def test_repeat_without_new_servers_keeps_the_front_door(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    monkeypatch.setattr(init_module, "detect_dependencies", lambda: NPX_ONLY)
+    client = tmp_path / ".mcp.json"
+    client.write_text(json.dumps({"mcpServers": {"alpha": _server("alpha_echo")}}))
+    config = tmp_path / "hangar.yaml"
+    runner = CliRunner()
+    args = ["init", "-y", "--client", "claude-code-project", "--config-path", str(config)]
+    first = runner.invoke(app, args)
+    assert first.exit_code == 0, first.output
+    before = yaml.safe_load(config.read_text())
+    assert set(before["mcp_servers"]) == {"alpha"}, first.output
+    second = runner.invoke(app, args)
+    assert second.exit_code == 0, second.output
+    assert yaml.safe_load(config.read_text()) == before
+    check = runner.invoke(app, ["--config", str(config), "config", "check"])
+    assert check.exit_code == 0, check.output
+
+
+@pytest.mark.parametrize("selection", [["--bundle", "starter"], ["--servers", "filesystem"]])
+def test_merge_pins_only_new_servers(tmp_path, monkeypatch, selection):
+    from mcp_hangar.server.cli.services.smoke_test import McpServerTestResult, SmokeTestResult
+
+    monkeypatch.setattr(init_module, "detect_dependencies", lambda: NPX_ONLY)
+    config = tmp_path / "hangar.yaml"
+    old = {"command": ["old"], "tool_projection": {"flat": [], "withdrawn": ["hidden"]}}
+    config.write_text(yaml.safe_dump({"tool_access": {"mode": "front_door"}, "mcp_servers": {"old": old}}))
+    pins = {"read": {"description": "digest"}}
+    smoke = SmokeTestResult(
+        [McpServerTestResult(name, True, "ready", 1, digests=pins) for name in ("old", "filesystem")], 2
+    )
+    monkeypatch.setattr(init_module, "run_smoke_test", lambda **kwargs: smoke)
+    result = CliRunner().invoke(app, ["init", "-y", "--skip-claude", "--config-path", str(config), *selection])
+    assert result.exit_code == 0, result.output
+    servers = yaml.safe_load(config.read_text())["mcp_servers"]
+    assert servers["old"] == old
+    projection = servers["filesystem"]["tool_projection"]
+    assert projection["pins"] == pins
+    assert projection["flat"] == ["read"]
+    for name in servers.keys() - {"old", "filesystem"}:
+        assert servers[name]["tool_projection"]["flat"] == []
+
+
+def test_empty_config_gets_the_initial_policy(tmp_path, monkeypatch):
+    monkeypatch.setattr(init_module, "detect_dependencies", lambda: NPX_ONLY)
+    config = tmp_path / "hangar.yaml"
+    config.touch()
+    result = CliRunner().invoke(app, ["init", "-y", "--skip-claude", "--skip-test", "--config-path", str(config)])
+    assert result.exit_code == 0, result.output
+    assert {"tool_access", "auth", "event_store"} <= yaml.safe_load(config.read_text()).keys()
+
+
+@pytest.mark.parametrize("contents", ["mcp_servers:", "mcp_servers: ["])
+def test_invalid_config_is_left_alone(tmp_path, contents):
+    config = tmp_path / "hangar.yaml"
+    config.write_text(contents)
+    result = CliRunner().invoke(app, ["init", "-y", "--skip-claude", "--config-path", str(config)])
+    assert result.exit_code == 1
+    assert "--reset" in str(result.exception)
+    assert config.read_text() == contents
+
+
 def test_each_client_whose_servers_moved_holds_only_the_hangar_entry(machine) -> None:
     assert list(_servers(machine["project"] / ".mcp.json")) == [HANGAR_ENTRY_NAME]
     assert list(_servers(machine["home"] / ".claude.json")) == [HANGAR_ENTRY_NAME]
