@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from ...domain.value_objects.compat import resolve_legacy_mcp_server_id as _resolve_legacy_mcp_server_id
+from ...domain.value_objects.tool_digest import JudgedTool
 
 
 @dataclass(frozen=True)
@@ -119,6 +120,9 @@ class InvokeToolCommand(Command):
     # A SEP-2322 retry's `inputResponses` and `requestState`, as the wire keys
     # merged into the upstream `tools/call` (#2313); None otherwise.
     upstream_input: dict[str, Any] | None = None
+    # What the call's pins were judged on (#2522): the server refuses the call
+    # if the process that would run it serves another definition. None: no pin.
+    judged: JudgedTool | None = None
 
     def __init__(
         self,
@@ -130,6 +134,7 @@ class InvokeToolCommand(Command):
         progress_token: str | None = None,
         logical_target: str = "",
         upstream_input: dict[str, Any] | None = None,
+        judged: JudgedTool | None = None,
         **kwargs: object,
     ):
         object.__setattr__(self, "mcp_server_id", _resolve_legacy_mcp_server_id(mcp_server_id, kwargs))
@@ -140,6 +145,7 @@ class InvokeToolCommand(Command):
         object.__setattr__(self, "progress_token", progress_token)
         object.__setattr__(self, "logical_target", logical_target)
         object.__setattr__(self, "upstream_input", upstream_input)
+        object.__setattr__(self, "judged", judged)
         if kwargs:
             unexpected = ", ".join(sorted(kwargs))
             raise TypeError(f"Unexpected keyword argument(s): {unexpected}")

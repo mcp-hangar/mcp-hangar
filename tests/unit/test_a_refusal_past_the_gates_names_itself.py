@@ -17,6 +17,7 @@ from mcp_hangar.domain.exceptions import (
     EgressPolicyApprovalRequiredError,
     EgressPolicyDeniedError,
     RateLimitExceeded,
+    ToolDefinitionChangedError,
     UpstreamPeerKeyMismatchError,
 )
 from mcp_hangar.infrastructure.persistence.sqlite_event_store import SQLiteEventStore
@@ -42,6 +43,7 @@ REFUSALS = [
     (EgressPolicyApprovalRequiredError("s", "t"), "l7", "require_approval"),
     (UpstreamPeerKeyMismatchError(KEY), "upstream_key", "upstream_peer_key_mismatch"),
     (RateLimitExceeded(limit=1, retry_after=2.0, scope="caller", key="k"), "rate_limit", "exceeded"),
+    (ToolDefinitionChangedError("s", "t", {}), "deferred_digest_pin", "digest_unverifiable"),
 ]
 
 

@@ -7,6 +7,7 @@ Provides immutable domain primitives for tool integrity verification:
 - DigestEnforcement: enforcement level on mismatch (audit/warn/block)
 - DigestUnknownPolicy: handling of tools without a known digest
 - DigestPolicy: combines enforcement, unknown-tool handling, and an allowlist
+- JudgedTool: the definition a call's pins were judged on
 """
 
 from __future__ import annotations
@@ -14,8 +15,10 @@ from __future__ import annotations
 import hashlib
 import re
 import warnings
+from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import StrEnum
+from typing import Any
 
 import jcs
 
@@ -177,3 +180,17 @@ class DigestPolicy:
             if digest.tool_name == tool_name:
                 return digest
         return None
+
+
+@dataclass(frozen=True)
+class JudgedTool:
+    """The definition a call's pins were judged on, for the server to hold the call to (#2522).
+
+    Attributes:
+        definition: The tool as its ``tools/list`` entry gave it. Empty when
+            the pins let the call through with no definition to judge.
+        upstream: The upstream it was judged for, or None when no pin names one.
+    """
+
+    definition: Mapping[str, Any]
+    upstream: str | None = None

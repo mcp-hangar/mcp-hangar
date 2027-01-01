@@ -61,6 +61,7 @@ from ..exceptions import (
     McpServerStartError,
     ParamHeaderRefusedError,
     ResponseTooLarge,
+    ToolDefinitionChangedError,
     ToolInvocationError,
     ToolNotFoundError,
     UpstreamPeerKeyMismatchError,
@@ -73,6 +74,7 @@ from ..value_objects.capabilities import McpServerCapabilities, ViolationSeverit
 from ..value_objects.peer_identity import PeerIdentity, connection_declaration
 from ..value_objects.provenance import DiscoveryOrigin, Provenance, source_of_discovered_description
 from ..value_objects.refusal import without_refusal_keys
+from ..value_objects.tool_digest import JudgedTool
 from .aggregate import AggregateRoot
 from .health_tracker import HealthTracker
 from .mcp_server_config import McpServerConfig
@@ -2011,6 +2013,21 @@ class McpServer(AggregateRoot):
             self._block_for_drift(mode)
             raise CapabilityBlockedError(self.mcp_server_id, mode)
 
+    def _check_judged(self, tool_name: str, judged: JudgedTool | None) -> None:
+        """Refuse to send a call judged on another definition than the one served now (must hold lock).
+
+        The gates judge a call's pins before this server is known to be running,
+        and `ensure_ready()` can start a new process after them (#2522).
+        """
+        if judged is None:
+            return
+        tool = self._tools.get(tool_name)
+        if tool is None:
+            raise ToolNotFoundError(self.mcp_server_id, tool_name)
+        definition = tool.to_dict()
+        if definition != judged.definition or judged.upstream not in (None, self.upstream_identity()):
+            raise ToolDefinitionChangedError(self.mcp_server_id, tool_name, definition)
+
     def _handle_start_failure(self, error: Exception | None) -> None:
         """Handle start failure (must hold lock)."""
         # Clean up client if partially started
@@ -2261,6 +2278,7 @@ class McpServer(AggregateRoot):
         progress_token: str | None = None,
         logical_target: str = "",
         upstream_input: dict[str, Any] | None = None,
+        judged: JudgedTool | None = None,
     ) -> dict[str, Any]:
         """
         Invoke a tool on this mcp_server.
@@ -2284,6 +2302,9 @@ class McpServer(AggregateRoot):
                 when the caller named this server.
             upstream_input: A SEP-2322 retry's ``inputResponses`` and
                 ``requestState``, sent with the call as they are (#2313).
+            judged: The definition the call's pins were judged on (#2522). It
+                is compared with the catalogue under the lock that takes the
+                client, so the process checked is the process called.
 
         Returns:
             Tool result dictionary
@@ -2291,6 +2312,7 @@ class McpServer(AggregateRoot):
         Raises:
             CannotStartMcpServerError: If mcp_server cannot be started
             ToolNotFoundError: If tool doesn't exist
+            ToolDefinitionChangedError: If the tool is not the one *judged*
             ToolInvocationError: If invocation fails
         """
         from mcp_hangar.context import get_identity_context
@@ -2329,6 +2351,7 @@ class McpServer(AggregateRoot):
 
             if tool_found:
                 # Tool exists, proceed directly to invocation
+                self._check_judged(tool_name, judged)
                 self._health._total_invocations += 1
                 client = self._client
                 self._record_event(
@@ -2386,6 +2409,7 @@ class McpServer(AggregateRoot):
                     if not self._tools.has(tool_name):
                         raise ToolNotFoundError(self.mcp_server_id, tool_name)
 
+                    self._check_judged(tool_name, judged)
                     tool_found = True
                     self._health._total_invocations += 1
                     client = self._client

@@ -341,6 +341,23 @@ class ToolNotFoundError(ToolError):
         self.tool_name = tool_name
 
 
+class ToolDefinitionChangedError(ToolError, ExpectedRefusal):
+    """The process that would run the call does not serve the definition its pins were judged on (#2522).
+
+    Raised before anything is sent. *definition* is what that process listed,
+    for the caller to judge and, if its pins allow it, ask again.
+    """
+
+    def __init__(self, mcp_server_id: str, tool_name: str, definition: dict[str, Any]):
+        super().__init__(
+            message=f"Tool definition changed: {tool_name}",
+            mcp_server_id=mcp_server_id,
+            operation="invoke",
+            details={"tool_name": tool_name},
+        )
+        self.definition = definition
+
+
 class ToolInvocationError(ToolError):
     """Raised when a tool invocation fails."""
 
