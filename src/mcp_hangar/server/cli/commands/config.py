@@ -87,7 +87,7 @@ def _problems(raw: dict) -> tuple[list[str], list[str], list[str]]:
 
 app = typer.Typer(name="config", help="Inspect and validate configuration")
 
-console = Console()
+console = Console(emoji=False)  # the path of `tenant:a` is not an emoji
 
 
 @app.command(name="check")

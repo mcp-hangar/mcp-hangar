@@ -29,6 +29,7 @@ import yaml
 
 from ..errors import bounded_error_type
 from ..logging_config import get_logger, setup_logging
+from ..stdio_client import shared_input_end_wait
 from .api.middleware import create_auth_enforced_app
 from .bootstrap import ApplicationContext, bootstrap
 from .bootstrap.coordination import get_event_tailer, get_lease_keeper
@@ -925,16 +926,18 @@ class ServerLifecycle:
         # cancels once more after its workers stop, for any armed in between.
         self._context.cancel_scheduled_commands()
 
-        self._cleanup_runtime_mcp_servers()
+        # One wait for the hot-loaded servers here and the configured ones below.
+        with shared_input_end_wait():
+            self._cleanup_runtime_mcp_servers()
 
-        self._stop_discovery()
+            self._stop_discovery()
 
-        # After the loops it gates, and before the process ends: releasing the
-        # lease is what turns "a peer takes over in a TTL" into "a peer takes
-        # over in seconds". Releasing it while discovery was still winding down
-        # would let a peer start converging against a fleet this instance is
-        # still touching.
-        stop_coordination(self._context.shutdown)
+            # After the loops it gates, and before the process ends: releasing the
+            # lease is what turns "a peer takes over in a TTL" into "a peer takes
+            # over in seconds". Releasing it while discovery was still winding down
+            # would let a peer start converging against a fleet this instance is
+            # still touching.
+            stop_coordination(self._context.shutdown)
         self._running = False
 
         logger.info("server_lifecycle_shutdown_complete")

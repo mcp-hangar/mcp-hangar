@@ -1,0 +1,1 @@
+**core:** `tool_access`, `ssrf`, `headers.param_validation`, `ui_resources.tenants`, `interceptors.validators` and the trust settings of `hot_loading` are read from the typed configuration model. An unknown key or an invalid value in one of them refuses the configuration already in 2.x, naming its path.

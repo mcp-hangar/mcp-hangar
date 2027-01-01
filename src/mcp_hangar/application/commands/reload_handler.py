@@ -12,7 +12,6 @@ from ...domain.events import ConfigurationReloaded, ConfigurationReloadFailed, C
 from ...domain.exceptions import ConfigurationError, ConfigurationRestartRequiredError
 from ...domain.repository import IMcpServerRepository
 from ...domain.services import get_tool_access_resolver
-from ...domain.services.tool_access_resolver import configured_topology_mode
 from ...logging_config import get_logger
 from ..group_events import publish_member_starts
 from ..ports.config_loader import IConfigLoader, PreparedServers
@@ -263,7 +262,7 @@ class ReloadConfigurationHandler(CommandHandler):
         resetting every gateway to `egress`.
         """
         running = get_tool_access_resolver().topology_mode
-        requested = configured_topology_mode(new_full_config)
+        requested = self._config_loader.topology_mode(new_full_config)
         if requested == running:
             return
         raise ConfigurationRestartRequiredError(

@@ -22,6 +22,7 @@ import pytest
 
 import mcp_hangar
 import mcp_hangar.server.tools.batch as batch
+from mcp_hangar.domain.config_model import PayloadSizeBlock
 from mcp_hangar.domain.contracts.validator import ValidationContext
 
 SRC = Path(mcp_hangar.__file__).resolve().parent
@@ -75,7 +76,7 @@ class TestOnlyTheConfiguringModuleBuildsAnExecutor:
 @pytest.fixture
 def _unconfigured() -> Iterator[None]:
     yield
-    batch.configure_interceptors(None)
+    batch.configure_interceptors()
 
 
 def _refused(payload: dict[str, object]) -> bool:
@@ -86,12 +87,12 @@ def _refused(payload: dict[str, object]) -> bool:
 @pytest.mark.usefixtures("_unconfigured")
 class TestTheConfiguredExecutorIsReadPerCall:
     def test_it_carries_the_interceptors_configured_after_import(self) -> None:
-        batch.configure_interceptors([{"type": "payload_size", "max_bytes": 50}])
+        batch.configure_interceptors([PayloadSizeBlock(type="payload_size", max_bytes=50)])
 
         assert _refused({"name": "t", "arguments": {"blob": "a" * 500}})
         assert not _refused({"name": "t", "arguments": {"x": 1}})
 
     def test_it_is_the_executor_hangar_call_runs(self) -> None:
-        batch.configure_interceptors([{"type": "payload_size", "max_bytes": 50}])
+        batch.configure_interceptors([PayloadSizeBlock(type="payload_size", max_bytes=50)])
 
         assert batch.configured_executor() is batch._executor

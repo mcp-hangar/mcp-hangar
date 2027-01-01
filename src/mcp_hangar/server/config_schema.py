@@ -124,17 +124,10 @@ SECTIONS: dict[str, frozenset[str] | None] = {
     "discovery": frozenset({"auto_register", "enabled", "lifecycle", "refresh_interval_s", "security", "sources"}),
     "event_store": frozenset({"allow_memory_fallback", "driver", "enabled", "path"}),
     "execution": None,  # typed
-    # `param_validation.required` (ADR-025). Global to the front door: the
-    # condition is a property of the request, not of one upstream.
-    "headers": frozenset({"param_validation"}),
-    # `secrets` (the per-server allowlist), `trusted_namespaces`,
-    # `allow_force_unverified` and `inherit_env`, read by `domain.security.hot_load_trust`, which
-    # checks their values.
-    "hot_loading": frozenset(
-        {"allow_force_unverified", "cache", "enabled", "inherit_env", "registry", "secrets", "trusted_namespaces"}
-    ),
+    "headers": None,  # typed
+    "hot_loading": None,  # typed
     "http": None,  # typed
-    "interceptors": frozenset({"validators"}),
+    "interceptors": None,  # typed
     "logging": frozenset({"file", "json_format", "level"}),
     # `audit.enabled` (#1327), read by `bootstrap/observability._parse_observability_config`.
     "observability": frozenset({"audit", "tracing"}),
@@ -148,23 +141,14 @@ SECTIONS: dict[str, frozenset[str] | None] = {
     "relay_tasks_enabled": None,  # a bool, not a section
     "resource_links": None,  # typed
     "retry": frozenset({"default_policy", "per_mcp_server"}),
-    # `trusted_networks` (#1752), read by `config._init_ssrf_from_config`.
-    "ssrf": frozenset({"trusted_networks"}),
+    "ssrf": None,  # typed
     "startup_checks": frozenset({"enforce"}),
-    # `mode`, read by `config._init_topology_mode_from_config`, and
-    # `required_catalogue` (#1446), read by `catalogue_readiness.required_catalogue`,
-    # which checks its own keys. `rules` was listed here too and never read
-    # (#1422): see `_REMOVED_SECTION_KEYS`.
-    "tool_access": frozenset({"mode", "required_catalogue"}),
+    "tool_access": None,  # typed
     # `pin_recheck_interval_s` (#1693), read by `pin_recheck.pin_recheck_interval_s`
     # when the workers are built. Not the per-server `tool_projection` block.
     "tool_projection": frozenset({"pin_recheck_interval_s"}),
     "truncation": None,  # TruncationConfig.from_dict owns these
-    # `tenants` (ADR-024, #1048), read by `config._init_ui_resources_from_config`.
-    # Shipped in 2.13.1 without an entry here, so `HANGAR_CONFIG_STRICT=1` --
-    # the posture the docs recommend for CI and staging -- refused to start a
-    # gateway whose config declared the block the docs told it to write (#1167).
-    "ui_resources": frozenset({"tenants"}),
+    "ui_resources": None,  # typed
 }
 
 
@@ -216,15 +200,6 @@ _REMOVED_SECTION_KEYS: dict[str, dict[str, str]] = {
             "spans over OTLP: set OTEL_EXPORTER_OTLP_TRACES_ENDPOINT to its OTLP traces endpoint, "
             "OTEL_EXPORTER_OTLP_TRACES_PROTOCOL=http/protobuf and the Basic auth header in "
             "OTEL_EXPORTER_OTLP_TRACES_HEADERS (examples/langfuse/README.md). Delete the key."
-        ),
-    },
-    "tool_access": {
-        # In the schema since it was written (#984), with no reader behind it:
-        # a `rules:` block validated, even under strict mode, and did nothing.
-        "rules": (
-            "was never read and was removed: the schema accepted it, but it never restricted a tool "
-            "(#1422). Tool access is set by the `tools:` allow and deny lists of a server, a group or "
-            "a group member, and `tool_access.mode` still selects the topology. Delete the key."
         ),
     },
 }
